@@ -58,6 +58,7 @@ object ReplyProfileParser {
 
         var name: String? = null
         var hasTriggersKey = false
+        var dualDraft = false
         val triggers = mutableListOf<String>()
         var readingTriggerList = false
 
@@ -99,6 +100,13 @@ object ReplyProfileParser {
                     } else {
                         triggers.addAll(parseTriggerValue(value))
                     }
+                }
+                "dua_draf", "dual_draft", "sensitif" -> {
+                    val parsedBool = parseBooleanValue(value.unquote())
+                        ?: return ReplyProfileParseResult.Error(
+                            "Nilai '$key' tidak valid: '$value'. Gunakan true/false atau ya/tidak."
+                        )
+                    dualDraft = parsedBool
                 }
             }
         }
@@ -191,7 +199,8 @@ object ReplyProfileParser {
                 styleText = styleText,
                 questions = questions,
                 rulesText = rulesText,
-                rawMarkdown = normalized.trim() + "\n"
+                rawMarkdown = normalized.trim() + "\n",
+                dualDraft = dualDraft
             )
         )
     }
@@ -227,6 +236,14 @@ object ReplyProfileParser {
             }
         }
         return t
+    }
+
+    private fun parseBooleanValue(raw: String): Boolean? {
+        return when (raw.trim().lowercase()) {
+            "true", "ya", "yes", "1", "aktif" -> true
+            "false", "tidak", "no", "0", "nonaktif" -> false
+            else -> null
+        }
     }
 }
 

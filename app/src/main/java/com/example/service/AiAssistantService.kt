@@ -5,13 +5,20 @@ import com.example.data.ChatMessageEntity
 import com.example.model.AiProvider
 import com.example.model.AiWritingAction
 import com.example.model.AppSettings
+import com.example.model.ComplexMessageAnalysis
+import com.example.model.ConstraintConflict
+import com.example.model.DualDrafts
+import com.example.model.ExtractedRequestItem
 import com.example.model.ReplyProfile
+import org.json.JSONArray
+import org.json.JSONObject
 
 data class AiDraftOutcome(
     val text: String,
     val provider: AiProvider,
     val modelId: String,
-    val usedBackup: Boolean
+    val usedBackup: Boolean,
+    val dualDrafts: DualDrafts? = null
 )
 
 /**
@@ -29,7 +36,11 @@ class AiAssistantService(
         composerText: String,
         contactName: String,
         activeProfile: ReplyProfile? = null,
-        profileAnswers: Map<Int, String> = emptyMap()
+        profileAnswers: Map<Int, String> = emptyMap(),
+        complexAnalysis: ComplexMessageAnalysis? = null,
+        requestAnswers: Map<Int, String> = emptyMap(),
+        conflictSolutions: Map<Int, String> = emptyMap(),
+        requestDualDraft: Boolean = false
     ): Result<AiDraftOutcome> {
         val endpoints = buildEndpoints(settings)
         if (endpoints.isEmpty()) {
@@ -37,14 +48,24 @@ class AiAssistantService(
         }
 
         val limitedContext = recentMessages.takeLast(MAX_CONTEXT_MESSAGES)
-        val systemPrompt = buildSystemPrompt(action, activeProfile)
+        val wantDualDraft = requestDualDraft ||
+            (activeProfile?.dualDraft == true && action == AiWritingAction.GenerateReply)
+
+        val systemPrompt = buildSystemPrompt(
+            action = action,
+            activeProfile = activeProfile,
+            wantDualDraft = wantDualDraft
+        )
         val userPrompt = buildUserPrompt(
             action = action,
             contactName = contactName,
             contextMessages = limitedContext,
             composerText = composerText,
             activeProfile = activeProfile,
-            profileAnswers = profileAnswers
+            profileAnswers = profileAnswers,
+            complexAnalysis = complexAnalysis,
+            requestAnswers = requestAnswers,
+            conflictSolutions = conflictSolutions
         )
 
         var lastError: Throwable? = null
@@ -55,7 +76,7 @@ class AiAssistantService(
                 modelId = endpoint.modelId,
                 systemPrompt = systemPrompt,
                 userPrompt = userPrompt,
-                maxTokens = 512,
+                maxTokens = DRAFT_MAX_TOKENS,
                 temperature = when (action) {
                     AiWritingAction.Proofread -> 0.2
                     is AiWritingAction.Translate -> 0.3
@@ -64,12 +85,15 @@ class AiAssistantService(
             )
             if (result.isSuccess) {
                 val aiResult = result.getOrThrow()
+                val parsedDual = if (wantDualDraft) parseDualDrafts(aiResult.text) else null
+                val finalText = parsedDual?.soft ?: sanitizeOutput(aiResult.text)
                 return Result.success(
                     AiDraftOutcome(
-                        text = sanitizeOutput(aiResult.text),
+                        text = finalText,
                         provider = aiResult.provider,
                         modelId = aiResult.modelId,
-                        usedBackup = index > 0
+                        usedBackup = index > 0,
+                        dualDrafts = parsedDual
                     )
                 )
             }
@@ -77,6 +101,137 @@ class AiAssistantService(
         }
 
         return Result.failure(lastError ?: IllegalStateException("Gagal menghasilkan draf AI."))
+    }
+
+    /**
+     * Memecah pesan rumit menjadi daftar permintaan (termasuk penandaan mana yang sudah terjawab)
+     * dan daftar batasan/syarat yang disebutkan pengirim.
+     */
+    suspend fun analyzeComplexMessage(
+        settings: AppSettings,
+        recentMessages: List<ChatMessageEntity>,
+        contactName: String,
+        activeProfile: ReplyProfile? = null
+    ): Result<ComplexMessageAnalysis> {
+        val endpoints = buildEndpoints(settings)
+        if (endpoints.isEmpty()) {
+            return Result.failure(IllegalStateException("API Key belum diatur di Pengaturan."))
+        }
+
+        val limited = recentMessages.takeLast(MAX_CONTEXT_MESSAGES)
+        val contextBlock = limited.joinToString("\n") { msg ->
+            val speaker = if (msg.isOutgoing) "Saya" else contactName.ifBlank { "Kontak" }
+            "$speaker: ${msg.text.trim()}"
+        }
+
+        val systemPrompt = buildString {
+            appendLine("Kamu adalah analis pesan WhatsApp pribadi.")
+            appendLine("Tugas: pecah pesan masuk terakhir dan konteks 10 pesan terakhir menjadi daftar permintaan dan daftar batasan/syarat.")
+            if (activeProfile != null) {
+                appendLine("Konteks profil aktif: ${activeProfile.name}")
+            }
+            appendLine("Kembalikan HANYA JSON valid tanpa markdown tambahan dengan skema persis ini:")
+            appendLine("""{"is_complex":true,"summary":"ringkasan 1 kalimat","requests":[{"text":"permintaan singkat","answered":false,"answer":""}],"constraints":["batasan/syarat singkat"]}""")
+            appendLine("Aturan:")
+            appendLine("- Tandai answered=true jika 'Saya' sudah menjawab permintaan itu di riwayat pesan, lalu isi field answer dengan ringkasan jawabannya.")
+            appendLine("- Jangan mengarang permintaan atau batasan yang tidak ada di chat.")
+            append("- Batasi maksimal 8 permintaan dan 6 batasan.")
+        }
+
+        val userPrompt = "Riwayat 10 pesan terakhir:\n$contextBlock"
+
+        var lastError: Throwable? = null
+        for (endpoint in endpoints) {
+            val result = apiClient.generateText(
+                rawApiKey = endpoint.apiKey,
+                provider = endpoint.provider,
+                modelId = endpoint.modelId,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = DRAFT_MAX_TOKENS,
+                temperature = 0.2
+            )
+            if (result.isSuccess) {
+                val parsed = parseComplexAnalysisJson(result.getOrThrow().text)
+                if (parsed != null) {
+                    return Result.success(parsed)
+                }
+                lastError = IllegalStateException("Respons analisis pesan rumit tidak dapat dibaca.")
+            } else {
+                lastError = result.exceptionOrNull()
+            }
+        }
+        return Result.failure(lastError ?: IllegalStateException("Gagal menganalisis pesan rumit."))
+    }
+
+    /**
+     * Memeriksa apakah jawaban pengguna bertentangan dengan batasan yang terdeteksi.
+     * Menjalankan deteksi cepat lokal dulu; jika ada batasan & jawaban serta API tersedia,
+     * AI memverifikasi pertentangan yang lebih halus.
+     */
+    suspend fun checkConstraintConflicts(
+        settings: AppSettings,
+        requests: List<ExtractedRequestItem>,
+        constraints: List<String>,
+        answers: Map<Int, String>,
+        activeProfile: ReplyProfile? = null
+    ): Result<List<ConstraintConflict>> {
+        if (constraints.isEmpty() || answers.values.all { it.isBlank() }) {
+            return Result.success(emptyList())
+        }
+
+        val endpoints = buildEndpoints(settings)
+        if (endpoints.isEmpty()) {
+            return Result.success(detectLocalConflicts(requests, constraints, answers))
+        }
+
+        val requestAnswerBlock = requests.mapNotNull { req ->
+            val ans = answers[req.id]?.trim().orEmpty()
+            if (ans.isNotEmpty()) "- Permintaan: ${req.text} | Jawaban pengguna: $ans" else null
+        }.joinToString("\n")
+
+        if (requestAnswerBlock.isBlank()) {
+            return Result.success(emptyList())
+        }
+
+        val constraintsBlock = constraints.joinToString("\n") { "- $it" }
+
+        val systemPrompt = buildString {
+            appendLine("Kamu adalah pemeriksa konsistensi antara jawaban pengguna dan batasan dalam chat.")
+            if (activeProfile != null) {
+                appendLine("Profil aktif: ${activeProfile.name}")
+            }
+            appendLine("Kembalikan HANYA JSON valid tanpa markdown tambahan:")
+            appendLine("""{"conflicts":[{"request":"teks permintaan","answer":"jawaban pengguna","constraint":"batasan yang bertentangan","reason":"penjelasan singkat 1 kalimat"}]}""")
+            append("- Jika tidak ada pertentangan nyata, kembalikan {\"conflicts\":[]}. Jangan mengada-ada.")
+        }
+
+        val userPrompt = buildString {
+            appendLine("Batasan:")
+            appendLine(constraintsBlock)
+            appendLine()
+            appendLine("Jawaban pengguna:")
+            append(requestAnswerBlock)
+        }
+
+        for (endpoint in endpoints) {
+            val result = apiClient.generateText(
+                rawApiKey = endpoint.apiKey,
+                provider = endpoint.provider,
+                modelId = endpoint.modelId,
+                systemPrompt = systemPrompt,
+                userPrompt = userPrompt,
+                maxTokens = DRAFT_MAX_TOKENS,
+                temperature = 0.1
+            )
+            if (result.isSuccess) {
+                val parsed = parseConflictsJson(result.getOrThrow().text)
+                if (parsed != null) {
+                    return Result.success(parsed)
+                }
+            }
+        }
+        return Result.success(detectLocalConflicts(requests, constraints, answers))
     }
 
     private data class Endpoint(
@@ -98,10 +253,14 @@ class AiAssistantService(
 
     companion object {
         const val MAX_CONTEXT_MESSAGES = 10
+        const val DRAFT_MAX_TOKENS = 1500
+        const val DUAL_DRAFT_SOFT_MARKER = "[VERSI_LUNAK]"
+        const val DUAL_DRAFT_FIRM_MARKER = "[VERSI_TEGAS]"
 
         fun buildSystemPrompt(
             action: AiWritingAction,
-            activeProfile: ReplyProfile? = null
+            activeProfile: ReplyProfile? = null,
+            wantDualDraft: Boolean = false
         ): String {
             val taskInstruction = when (action) {
                 AiWritingAction.GenerateReply ->
@@ -140,11 +299,22 @@ class AiAssistantService(
                 if (profileBlock.isNotEmpty()) {
                     appendLine(profileBlock)
                 }
+                if (wantDualDraft) {
+                    appendLine()
+                    appendLine("FORMAT DUA DRAF (KASUS SENSITIF):")
+                    appendLine("Buat DUA alternatif balasan menggunakan penanda persis berikut tanpa tambahan apa pun di luar kedua penanda:")
+                    appendLine(DUAL_DRAFT_SOFT_MARKER)
+                    appendLine("<versi lunak: empatik, halus, menjaga hubungan baik>")
+                    appendLine(DUAL_DRAFT_FIRM_MARKER)
+                    appendLine("<versi tegas: jelas pada batasan dan keputusan, tetap sopan dan profesional>")
+                }
                 appendLine()
                 appendLine("ATURAN WAJIB:")
-                appendLine("- Kembalikan HANYA teks pesan siap diedit oleh pengguna, tanpa tanda kutip pembuka/penutup, tanpa judul, dan tanpa penjelasan tambahan.")
+                if (!wantDualDraft) {
+                    appendLine("- Kembalikan HANYA teks pesan siap diedit oleh pengguna, tanpa tanda kutip pembuka/penutup, tanpa judul, dan tanpa penjelasan tambahan.")
+                }
                 appendLine("- JANGAN menambah fakta, angka, harga, jadwal, alasan, atau janji baru yang tidak ada di riwayat pesan, jawaban pengguna, atau teks pengguna.")
-                appendLine("- Gunakan HANYA informasi dari 10 pesan terakhir percakapan ini, jawaban pertanyaan profil (jika ada), dan teks pengguna.")
+                appendLine("- Gunakan HANYA informasi dari 10 pesan terakhir percakapan ini, jawaban pertanyaan profil/permintaan (jika ada), solusi konflik batasan (jika ada), dan teks pengguna.")
                 append("- Jika aksi bukan Terjemahkan, ikuti bahasa utama yang dipakai pengguna atau kontak.")
             }
         }
@@ -155,7 +325,10 @@ class AiAssistantService(
             contextMessages: List<ChatMessageEntity>,
             composerText: String,
             activeProfile: ReplyProfile? = null,
-            profileAnswers: Map<Int, String> = emptyMap()
+            profileAnswers: Map<Int, String> = emptyMap(),
+            complexAnalysis: ComplexMessageAnalysis? = null,
+            requestAnswers: Map<Int, String> = emptyMap(),
+            conflictSolutions: Map<Int, String> = emptyMap()
         ): String {
             val contextBlock = if (contextMessages.isEmpty()) {
                 "(Belum ada riwayat pesan.)"
@@ -176,6 +349,41 @@ class AiAssistantService(
                 ""
             }
 
+            val breakdownBlock = if (complexAnalysis != null &&
+                (complexAnalysis.requests.isNotEmpty() || complexAnalysis.constraints.isNotEmpty())
+            ) {
+                buildString {
+                    if (complexAnalysis.requests.isNotEmpty()) {
+                        appendLine("Daftar permintaan yang dipecah:")
+                        complexAnalysis.requests.forEach { req ->
+                            val userAns = requestAnswers[req.id]?.trim().orEmpty()
+                            val effectiveAns = userAns.ifEmpty { req.detectedAnswer?.trim().orEmpty() }
+                            when {
+                                effectiveAns.isNotEmpty() -> appendLine("- ${req.text} -> Jawaban: $effectiveAns")
+                                req.alreadyAnswered -> appendLine("- ${req.text} -> (Sudah terjawab di chat)")
+                                else -> appendLine("- ${req.text} -> (Dilewati/belum dijawab)")
+                            }
+                        }
+                    }
+                    if (complexAnalysis.constraints.isNotEmpty()) {
+                        appendLine("Batasan/syarat dalam pesan:")
+                        complexAnalysis.constraints.forEach { c ->
+                            appendLine("- $c")
+                        }
+                    }
+                    val validSolutions = conflictSolutions.entries
+                        .mapNotNull { (idx, sol) -> sol.trim().takeIf { it.isNotEmpty() }?.let { idx to it } }
+                    if (validSolutions.isNotEmpty()) {
+                        appendLine("Solusi pengguna untuk konflik batasan:")
+                        validSolutions.forEach { (idx, sol) ->
+                            appendLine("- Solusi #${idx + 1}: $sol")
+                        }
+                    }
+                }.trim()
+            } else {
+                ""
+            }
+
             val cleanComposer = composerText.trim()
             return when (action) {
                 AiWritingAction.GenerateReply -> buildString {
@@ -186,11 +394,15 @@ class AiAssistantService(
                         appendLine("Jawaban pengguna untuk pertanyaan profil (${activeProfile?.name}):")
                         appendLine(answersBlock)
                     }
+                    if (breakdownBlock.isNotEmpty()) {
+                        appendLine()
+                        appendLine(breakdownBlock)
+                    }
                     if (cleanComposer.isNotEmpty()) {
                         appendLine()
                         appendLine("Poin/catatan yang ingin disampaikan pengguna:")
                         appendLine(cleanComposer)
-                    } else if (answersBlock.isEmpty()) {
+                    } else if (answersBlock.isEmpty() && breakdownBlock.isEmpty()) {
                         appendLine()
                         appendLine("Tidak ada poin tambahan. Buat balasan aman dan sopan sesuai pesan terakhir tanpa menambah janji atau fakta baru.")
                     }
@@ -206,6 +418,10 @@ class AiAssistantService(
                         appendLine(answersBlock)
                         appendLine()
                     }
+                    if (breakdownBlock.isNotEmpty()) {
+                        appendLine(breakdownBlock)
+                        appendLine()
+                    }
                     appendLine("Poin-poin yang ingin disampaikan pengguna:")
                     appendLine(cleanComposer)
                 }.trim()
@@ -218,11 +434,173 @@ class AiAssistantService(
                         appendLine("Catatan profil (${activeProfile?.name}):")
                         appendLine(answersBlock)
                     }
+                    if (breakdownBlock.isNotEmpty()) {
+                        appendLine()
+                        appendLine(breakdownBlock)
+                    }
                     appendLine()
                     appendLine("Teks draf pengguna yang harus diproses:")
                     appendLine(cleanComposer)
                 }.trim()
             }
+        }
+
+        fun looksComplexMessage(recentMessages: List<ChatMessageEntity>): Boolean {
+            val latestIncoming = recentMessages.takeLast(MAX_CONTEXT_MESSAGES)
+                .filter { !it.isOutgoing }
+                .takeLast(2)
+                .joinToString("\n") { it.text.trim() }
+            if (latestIncoming.isBlank()) return false
+
+            val questionMarks = latestIncoming.count { it == '?' }
+            val lineBreaks = latestIncoming.count { it == '\n' }
+            val hasConstraintKeyword = Regex(
+                "\\b(harus|wajib|minimal|maksimal|deadline|paling lambat|sebelum|tidak boleh|jangan|syarat|budget|anggaran|kecuali|dengan catatan)\\b",
+                RegexOption.IGNORE_CASE
+            ).containsMatchIn(latestIncoming)
+            val hasListPattern = Regex("(^|\\n)\\s*(\\d+[.)]|[-*•])\\s+").containsMatchIn(latestIncoming)
+
+            return latestIncoming.length >= 130 ||
+                questionMarks >= 2 ||
+                (lineBreaks >= 2 && hasListPattern) ||
+                (hasConstraintKeyword && latestIncoming.length >= 60)
+        }
+
+        fun parseDualDrafts(raw: String): DualDrafts? {
+            val cleaned = raw.trim()
+            val softIdx = cleaned.indexOf(DUAL_DRAFT_SOFT_MARKER, ignoreCase = true)
+            val firmIdx = cleaned.indexOf(DUAL_DRAFT_FIRM_MARKER, ignoreCase = true)
+            if (softIdx < 0 || firmIdx < 0) return null
+
+            val softText: String
+            val firmText: String
+            if (softIdx < firmIdx) {
+                softText = cleaned.substring(softIdx + DUAL_DRAFT_SOFT_MARKER.length, firmIdx)
+                firmText = cleaned.substring(firmIdx + DUAL_DRAFT_FIRM_MARKER.length)
+            } else {
+                firmText = cleaned.substring(firmIdx + DUAL_DRAFT_FIRM_MARKER.length, softIdx)
+                softText = cleaned.substring(softIdx + DUAL_DRAFT_SOFT_MARKER.length)
+            }
+
+            val cleanSoft = sanitizeOutput(softText.trimStart(':', '-', '\n', ' '))
+            val cleanFirm = sanitizeOutput(firmText.trimStart(':', '-', '\n', ' '))
+            if (cleanSoft.isBlank() || cleanFirm.isBlank()) return null
+            return DualDrafts(soft = cleanSoft, firm = cleanFirm)
+        }
+
+        fun parseComplexAnalysisJson(raw: String): ComplexMessageAnalysis? {
+            val jsonText = extractJsonObject(raw) ?: return null
+            return runCatching {
+                val obj = JSONObject(jsonText)
+                val isComplex = obj.optBoolean("is_complex", false)
+                val summary = obj.optString("summary", "").trim()
+                val reqArray = obj.optJSONArray("requests") ?: JSONArray()
+                val requests = mutableListOf<ExtractedRequestItem>()
+                for (i in 0 until reqArray.length().coerceAtMost(8)) {
+                    val item = reqArray.optJSONObject(i) ?: continue
+                    val text = item.optString("text", "").trim()
+                    if (text.isEmpty()) continue
+                    val answered = item.optBoolean("answered", false)
+                    val answer = item.optString("answer", "").trim().takeIf { it.isNotEmpty() }
+                    requests.add(
+                        ExtractedRequestItem(
+                            id = i + 1,
+                            text = text,
+                            alreadyAnswered = answered,
+                            detectedAnswer = answer
+                        )
+                    )
+                }
+                val consArray = obj.optJSONArray("constraints") ?: JSONArray()
+                val constraints = mutableListOf<String>()
+                for (i in 0 until consArray.length().coerceAtMost(6)) {
+                    val text = consArray.optString(i, "").trim()
+                    if (text.isNotEmpty()) constraints.add(text)
+                }
+                ComplexMessageAnalysis(
+                    isComplex = isComplex || requests.size >= 2 || constraints.isNotEmpty(),
+                    requests = requests,
+                    constraints = constraints,
+                    summary = summary
+                )
+            }.getOrNull()
+        }
+
+        fun parseConflictsJson(raw: String): List<ConstraintConflict>? {
+            val jsonText = extractJsonObject(raw) ?: return null
+            return runCatching {
+                val obj = JSONObject(jsonText)
+                val arr = obj.optJSONArray("conflicts") ?: return@runCatching emptyList()
+                val list = mutableListOf<ConstraintConflict>()
+                for (i in 0 until arr.length().coerceAtMost(6)) {
+                    val item = arr.optJSONObject(i) ?: continue
+                    val req = item.optString("request", "").trim()
+                    val ans = item.optString("answer", "").trim()
+                    val constraint = item.optString("constraint", "").trim()
+                    val reason = item.optString("reason", "").trim()
+                    if (constraint.isNotEmpty() && reason.isNotEmpty()) {
+                        list.add(
+                            ConstraintConflict(
+                                requestText = req,
+                                userAnswer = ans,
+                                constraintText = constraint,
+                                reason = reason
+                            )
+                        )
+                    }
+                }
+                list
+            }.getOrNull()
+        }
+
+        /**
+         * Fallback deteksi konflik lokal sederhana jika AI tidak mengembalikan JSON valid.
+         */
+        fun detectLocalConflicts(
+            requests: List<ExtractedRequestItem>,
+            constraints: List<String>,
+            answers: Map<Int, String>
+        ): List<ConstraintConflict> {
+            val conflicts = mutableListOf<ConstraintConflict>()
+            for (req in requests) {
+                val ans = answers[req.id]?.trim().orEmpty()
+                if (ans.isEmpty()) continue
+                val ansLower = ans.lowercase()
+                for (constraint in constraints) {
+                    val cLower = constraint.lowercase()
+                    val deadlineTodayConflict = (cLower.contains("hari ini") || cLower.contains("sekarang")) &&
+                        (ansLower.contains("besok") || ansLower.contains("lusa") || ansLower.contains("minggu depan"))
+                    val refusalConflict = (cLower.contains("wajib") || cLower.contains("harus")) &&
+                        (ansLower.contains("tidak bisa") || ansLower.contains("belum bisa") || ansLower.contains("batal"))
+                    if (deadlineTodayConflict || refusalConflict) {
+                        conflicts.add(
+                            ConstraintConflict(
+                                requestText = req.text,
+                                userAnswer = ans,
+                                constraintText = constraint,
+                                reason = if (deadlineTodayConflict) {
+                                    "Waktu pada jawaban lebih lambat dari batasan yang diminta."
+                                } else {
+                                    "Jawaban belum memenuhi syarat wajib pada batasan."
+                                }
+                            )
+                        )
+                    }
+                }
+            }
+            return conflicts
+        }
+
+        private fun extractJsonObject(raw: String): String? {
+            val trimmed = raw.trim()
+                .removePrefix("```json")
+                .removePrefix("```")
+                .removeSuffix("```")
+                .trim()
+            val start = trimmed.indexOf('{')
+            val end = trimmed.lastIndexOf('}')
+            if (start < 0 || end <= start) return null
+            return trimmed.substring(start, end + 1)
         }
 
         fun sanitizeOutput(raw: String): String {

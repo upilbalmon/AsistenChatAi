@@ -72,18 +72,33 @@ import com.example.data.ChatThread
 import com.example.data.ReplyProfileMatcher
 import com.example.data.ReplyProfileRepository
 import com.example.model.AiWritingAction
+import com.example.model.ComplexMessageAnalysis
+import com.example.model.ConstraintConflict
 import com.example.model.DeliveryStatus
 import com.example.model.ProfileMatchResult
 import com.example.model.ProfileQuestionAnalysis
 import com.example.model.ReplyProfile
+import com.example.service.AiAssistantService
 import com.example.ui.components.AppSourceBadge
+import com.example.ui.components.ConflictResolutionSheet
 import com.example.ui.components.ContactAvatar
 import com.example.ui.components.ProfilePickerModalSheet
 import com.example.ui.components.ProfileQuestionSheet
 import com.example.ui.components.formatBubbleTime
 import com.example.ui.components.formatDateSeparator
 import com.example.ui.components.isSameCalendarDay
+import com.example.viewmodel.ComplexAnalysisUiState
 import com.example.viewmodel.ComposerState
+
+private data class PendingDraftPayload(
+    val action: AiWritingAction,
+    val profile: ReplyProfile?,
+    val profileAnswers: Map<Int, String>,
+    val complexAnalysis: ComplexMessageAnalysis?,
+    val requestAnswers: Map<Int, String>,
+    val conflicts: List<ConstraintConflict>,
+    val wantDualDraft: Boolean
+)
 
 @Composable
 fun ChatRoomScreen(
@@ -94,10 +109,28 @@ fun ChatRoomScreen(
     replyProfiles: List<ReplyProfile>,
     selectedProfileValue: String,
     autoProfileMatch: ProfileMatchResult,
+    complexAnalysisState: ComplexAnalysisUiState,
     onSelectContactProfile: (String) -> Unit,
+    onAnalyzeComplexity: (ReplyProfile?) -> Unit,
+    onCheckAnswerConflicts: (
+        ReplyProfile?,
+        ComplexMessageAnalysis,
+        Map<Int, String>,
+        (List<ConstraintConflict>) -> Unit
+    ) -> Unit,
+    onClearComplexAnalysis: () -> Unit,
+    onSelectDualDraftVariant: (String) -> Unit,
     onBack: () -> Unit,
     onComposerTextChange: (String) -> Unit,
-    onRunAiAction: (AiWritingAction, ReplyProfile?, Map<Int, String>) -> Unit,
+    onRunAiAction: (
+        action: AiWritingAction,
+        profile: ReplyProfile?,
+        profileAnswers: Map<Int, String>,
+        complexAnalysis: ComplexMessageAnalysis?,
+        requestAnswers: Map<Int, String>,
+        conflictSolutions: Map<Int, String>,
+        wantDualDraft: Boolean
+    ) -> Unit,
     onRegenerateAi: () -> Unit,
     onRestoreOriginalText: () -> Unit,
     onSendMessage: () -> Unit,
@@ -113,6 +146,9 @@ fun ChatRoomScreen(
     var pendingDisambiguationMode by remember { mutableStateOf<String?>(null) }
     var pendingQuestionFlow by remember { mutableStateOf<Pair<ReplyProfile, ProfileQuestionAnalysis>?>(null) }
     var pendingActionAfterProfile by remember { mutableStateOf<AiWritingAction?>(null) }
+    var pendingConflictData by remember {
+        mutableStateOf<PendingDraftPayload?>(null)
+    }
     var showMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
@@ -146,17 +182,33 @@ fun ChatRoomScreen(
         }
     }
 
+    fun runSimpleAi(action: AiWritingAction, profile: ReplyProfile?) {
+        onRunAiAction(action, profile, emptyMap(), null, emptyMap(), emptyMap(), profile?.dualDraft == true && action == AiWritingAction.GenerateReply)
+    }
+
     fun proceedWithProfile(action: AiWritingAction, profile: ReplyProfile?) {
         if (profile == null) {
-            onRunAiAction(action, null, emptyMap())
+            runSimpleAi(action, null)
             return
         }
         val analysis = ReplyProfileMatcher.analyzeQuestions(profile, messages)
-        if (analysis.unanswered.isNotEmpty() && action == AiWritingAction.GenerateReply) {
+        val looksComplex = action == AiWritingAction.GenerateReply &&
+            AiAssistantService.looksComplexMessage(messages)
+        val shouldOpenSheet = action == AiWritingAction.GenerateReply && (
+            analysis.unanswered.isNotEmpty() ||
+                analysis.skippedAlreadyAnswered.isNotEmpty() ||
+                profile.dualDraft ||
+                looksComplex
+            )
+        if (shouldOpenSheet) {
+            onClearComplexAnalysis()
             pendingActionAfterProfile = action
             pendingQuestionFlow = profile to analysis
+            if (looksComplex) {
+                onAnalyzeComplexity(profile)
+            }
         } else {
-            onRunAiAction(action, profile, emptyMap())
+            runSimpleAi(action, profile)
         }
     }
 
@@ -175,7 +227,7 @@ fun ChatRoomScreen(
                 if (action == AiWritingAction.GenerateReply && enabledProfiles.isNotEmpty()) {
                     when (selectedProfileValue) {
                         ReplyProfileRepository.PROFILE_NONE -> {
-                            onRunAiAction(action, null, emptyMap())
+                            runSimpleAi(action, null)
                         }
                         ReplyProfileRepository.PROFILE_AUTO -> {
                             when (autoProfileMatch) {
@@ -208,7 +260,7 @@ fun ChatRoomScreen(
                         ReplyProfileRepository.PROFILE_AUTO -> (autoProfileMatch as? ProfileMatchResult.SingleMatch)?.profile
                         else -> resolvedExplicitProfile
                     }
-                    onRunAiAction(action, activeForStyle, emptyMap())
+                    runSimpleAi(action, activeForStyle)
                 }
             },
             onDismiss = { showAiSheet = false }
@@ -264,7 +316,7 @@ fun ChatRoomScreen(
             onSelectNone = {
                 pendingDisambiguationMode = null
                 pendingActionAfterProfile = null
-                onRunAiAction(actionToRun, null, emptyMap())
+                runSimpleAi(actionToRun, null)
             },
             onDismiss = {
                 pendingDisambiguationMode = null
@@ -280,14 +332,80 @@ fun ChatRoomScreen(
         ProfileQuestionSheet(
             profile = profile,
             unansweredQuestions = analysis.unanswered,
-            skippedCount = analysis.skippedAlreadyAnswered.size,
-            onGenerateDraft = { answers ->
-                pendingQuestionFlow = null
-                pendingActionAfterProfile = null
-                onRunAiAction(actionToRun, profile, answers)
+            skippedAlreadyAnswered = analysis.skippedAlreadyAnswered,
+            complexState = complexAnalysisState,
+            onAnalyzeComplexity = { onAnalyzeComplexity(profile) },
+            onGenerateDraft = { profileAnswers, complexAnalysis, requestAnswers, wantDualDraft ->
+                if (complexAnalysis != null &&
+                    complexAnalysis.constraints.isNotEmpty() &&
+                    requestAnswers.values.any { it.isNotBlank() }
+                ) {
+                    onCheckAnswerConflicts(profile, complexAnalysis, requestAnswers) { conflicts ->
+                        pendingQuestionFlow = null
+                        if (conflicts.isNotEmpty()) {
+                            pendingConflictData = PendingDraftPayload(
+                                action = actionToRun,
+                                profile = profile,
+                                profileAnswers = profileAnswers,
+                                complexAnalysis = complexAnalysis,
+                                requestAnswers = requestAnswers,
+                                conflicts = conflicts,
+                                wantDualDraft = wantDualDraft
+                            )
+                        } else {
+                            pendingActionAfterProfile = null
+                            onRunAiAction(
+                                actionToRun,
+                                profile,
+                                profileAnswers,
+                                complexAnalysis,
+                                requestAnswers,
+                                emptyMap(),
+                                wantDualDraft
+                            )
+                        }
+                    }
+                } else {
+                    pendingQuestionFlow = null
+                    pendingActionAfterProfile = null
+                    onRunAiAction(
+                        actionToRun,
+                        profile,
+                        profileAnswers,
+                        complexAnalysis,
+                        requestAnswers,
+                        emptyMap(),
+                        wantDualDraft
+                    )
+                }
             },
             onDismiss = {
                 pendingQuestionFlow = null
+                pendingActionAfterProfile = null
+                onClearComplexAnalysis()
+            }
+        )
+    }
+
+    val conflictData = pendingConflictData
+    if (conflictData != null) {
+        ConflictResolutionSheet(
+            conflicts = conflictData.conflicts,
+            onSubmitSolutions = { solutions ->
+                pendingConflictData = null
+                pendingActionAfterProfile = null
+                onRunAiAction(
+                    conflictData.action,
+                    conflictData.profile,
+                    conflictData.profileAnswers,
+                    conflictData.complexAnalysis,
+                    conflictData.requestAnswers,
+                    solutions,
+                    conflictData.wantDualDraft
+                )
+            },
+            onDismiss = {
+                pendingConflictData = null
                 pendingActionAfterProfile = null
             }
         )
@@ -552,6 +670,56 @@ fun ChatRoomScreen(
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                    // Switcher dua draf (Lunak / Tegas) untuk kasus sensitif
+                    if (composerState.dualDrafts != null) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            listOf(
+                                "lunak" to stringResource(R.string.profile_dual_draft_soft),
+                                "tegas" to stringResource(R.string.profile_dual_draft_firm)
+                            ).forEach { (key, label) ->
+                                val selected = composerState.selectedDraftVariant == key
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = if (selected) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.surface
+                                    },
+                                    border = BorderStroke(
+                                        1.dp,
+                                        if (selected) {
+                                            MaterialTheme.colorScheme.primary
+                                        } else {
+                                            MaterialTheme.colorScheme.outlineVariant
+                                        }
+                                    ),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .heightIn(min = 48.dp)
+                                        .clickable { onSelectDualDraftVariant(key) }
+                                        .testTag("ai_draft_variant_$key")
+                                ) {
+                                    androidx.compose.foundation.layout.Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = label,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = if (selected) {
+                                                MaterialTheme.colorScheme.onPrimary
+                                            } else {
+                                                MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    }
+                                }
+                            }
+                        }
                     }
                     Row(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),

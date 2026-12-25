@@ -135,7 +135,7 @@
     <string name="profile_empty_list">Belum ada profil. Impor file .md dengan front matter name/pemicu serta bagian # Gaya, # Pertanyaan, dan # Aturan.</string>
     <string name="profile_delete_confirm_title">Hapus Profil Ini?</string>
     <string name="profile_delete_confirm_desc">Profil %1$s akan dihapus dari perangkat ini. Kontak yang memakainya akan kembali ke mode Otomatis.</string>
-    <string name="profile_editor_hint">Wajib: front matter (name, pemicu) serta bagian # Gaya, # Pertanyaan (nomor. teks | pilihan; pilihan), dan # Aturan.</string>
+    <string name="profile_editor_hint">Wajib: front matter (name, pemicu; opsional: dua_draf: true) serta bagian # Gaya, # Pertanyaan (nomor. teks | pilihan; pilihan), dan # Aturan.</string>
     <string name="cd_edit_profile">Edit profil %1$s</string>
     <string name="cd_share_profile">Bagikan profil %1$s</string>
     <string name="cd_delete_profile">Hapus profil %1$s</string>
@@ -153,4 +153,28 @@
     <string name="profile_question_skip">Lewati</string>
     <string name="profile_question_input_hint">Isian bebas (opsional)…</string>
     <string name="profile_generate_draft">Buat draf AI</string>
+    <string name="profile_dual_draft_soft">Lunak</string>
+    <string name="profile_dual_draft_firm">Tegas</string>
+    <string name="profile_dual_draft_toggle">Buat 2 draf (lunak &amp; tegas)</string>
+    <string name="profile_complex_breakdown_button">Pecah pesan rumit (permintaan &amp; batasan)</string>
+    <string name="profile_complex_analyzing">Memecah pesan menjadi permintaan &amp; batasan…</string>
+    <string name="profile_complex_requests_title">Daftar Permintaan</string>
+    <string name="profile_complex_answered_badge">Sudah terjawab</string>
+    <string name="profile_complex_constraints_title">Batasan Terdeteksi</string>
+    <string name="profile_conflict_title">Jawaban Bertentangan dengan Batasan</string>
+    <string name="profile_conflict_subtitle">Berikan solusi atau kompromi sebelum membuat draf, atau tekan Lewati.</string>
+    <string name="profile_conflict_solution_hint">Tulis solusi/alternatif (opsional)…</string>
+    <string name="profile_conflict_checking">Memeriksa kesesuaian dengan batasan…</string>
+    <string name="profile_github_sync_title">Sinkron dari GitHub (profil/)</string>
+    <string name="profile_github_sync_desc">Ambil file .md secara manual dari folder profil/ di repo Anda. Jika gagal, profil lama tetap dipakai.</string>
+    <string name="profile_github_repo_label">Repositori GitHub (owner/repo atau URL)</string>
+    <string name="profile_github_repo_hint">contoh: nama/profil-asisten</string>
+    <string name="profile_github_branch_label">Branch (opsional)</string>
+    <string name="profile_github_branch_hint">Kosongkan untuk branch default</string>
+    <string name="profile_github_token_label">Token GitHub (opsional, terenkripsi)</string>
+    <string name="profile_github_token_saved">Token tersimpan terenkripsi</string>
+    <string name="profile_github_sync_button">Sinkron sekarang</string>
+    <string name="profile_github_clear_token">Hapus token</string>
+    <string name="profile_badge_github">GitHub</string>
+    <string name="profile_badge_dual">2 Draf</string>
 </resources>

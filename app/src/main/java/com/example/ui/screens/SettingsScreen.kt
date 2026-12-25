@@ -93,6 +93,7 @@ import com.example.ui.components.SectionHeader
 import com.example.ui.components.StatusPill
 import com.example.ui.components.providerAccentColor
 import com.example.viewmodel.ApiKeyTestUiState
+import com.example.viewmodel.GitHubProfileSyncUiState
 import com.example.viewmodel.ModelFetchUiState
 
 @Composable
@@ -119,11 +120,14 @@ fun SettingsScreen(
     onClearBackupTestResult: () -> Unit,
     onToggleFavoriteModel: (provider: AiProvider, modelId: String) -> Boolean,
     replyProfiles: List<ReplyProfile>,
+    githubSyncState: GitHubProfileSyncUiState,
     onImportProfile: (rawMarkdown: String, fileName: String?) -> Result<ReplyProfile>,
     onUpdateProfile: (profileId: String, newMarkdown: String) -> Result<ReplyProfile>,
     onToggleProfileEnabled: (profileId: String, enabled: Boolean) -> Unit,
     onDeleteProfile: (profileId: String) -> Unit,
     onShareProfile: (ReplyProfile) -> Unit,
+    onSyncProfilesFromGitHub: (repoInput: String, branchInput: String, tokenInput: String) -> Unit,
+    onClearGitHubToken: () -> Unit,
     onShowMessage: (String) -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onClearAllChats: () -> Unit,
@@ -272,11 +276,14 @@ fun SettingsScreen(
             item {
                 ReplyProfilesCard(
                     profiles = replyProfiles,
+                    githubSyncState = githubSyncState,
                     onImportProfile = onImportProfile,
                     onUpdateProfile = onUpdateProfile,
                     onToggleEnabled = onToggleProfileEnabled,
                     onDeleteProfile = onDeleteProfile,
                     onShareProfile = onShareProfile,
+                    onSyncFromGitHub = onSyncProfilesFromGitHub,
+                    onClearGitHubToken = onClearGitHubToken,
                     onShowMessage = onShowMessage
                 )
             }

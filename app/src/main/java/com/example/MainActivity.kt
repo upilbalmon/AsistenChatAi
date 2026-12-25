@@ -84,6 +84,8 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
     val primaryTestState by viewModel.primaryTestState.collectAsStateWithLifecycle()
     val backupTestState by viewModel.backupTestState.collectAsStateWithLifecycle()
     val replyProfiles by viewModel.replyProfiles.collectAsStateWithLifecycle()
+    val githubSyncState by viewModel.githubSyncState.collectAsStateWithLifecycle()
+    val complexAnalysisState by viewModel.complexAnalysisState.collectAsStateWithLifecycle()
     val activeContactProfileSelection by viewModel.activeContactProfileSelection.collectAsStateWithLifecycle()
     val activeAutoProfileMatch by viewModel.activeAutoProfileMatch.collectAsStateWithLifecycle()
     val isAccessGranted by viewModel.isNotificationAccessGranted.collectAsStateWithLifecycle()
@@ -200,17 +202,26 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                     replyProfiles = replyProfiles,
                                     selectedProfileValue = activeContactProfileSelection,
                                     autoProfileMatch = activeAutoProfileMatch,
+                                    complexAnalysisState = complexAnalysisState,
                                     onSelectContactProfile = viewModel::setActiveContactProfileSelection,
+                                    onAnalyzeComplexity = viewModel::analyzeActiveChatComplexity,
+                                    onCheckAnswerConflicts = viewModel::checkAnswerConflicts,
+                                    onClearComplexAnalysis = viewModel::clearComplexAnalysis,
+                                    onSelectDualDraftVariant = viewModel::selectDualDraftVariant,
                                     onBack = {
                                         viewModel.closeChat()
                                         currentScreen = AppScreen.CHAT_LIST
                                     },
                                     onComposerTextChange = viewModel::updateComposerText,
-                                    onRunAiAction = { action, profile, answers ->
+                                    onRunAiAction = { action, profile, profileAnswers, complexAnalysis, requestAnswers, conflictSolutions, wantDualDraft ->
                                         viewModel.runAiAction(
                                             action = action,
                                             activeProfile = profile,
-                                            profileAnswers = answers
+                                            profileAnswers = profileAnswers,
+                                            complexAnalysis = complexAnalysis,
+                                            requestAnswers = requestAnswers,
+                                            conflictSolutions = conflictSolutions,
+                                            requestDualDraft = wantDualDraft
                                         )
                                     },
                                     onRegenerateAi = viewModel::regenerateLastAiAction,
@@ -260,11 +271,14 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                             onClearBackupTestResult = viewModel::clearBackupTestResult,
                             onToggleFavoriteModel = viewModel::toggleFavoriteModel,
                             replyProfiles = replyProfiles,
+                            githubSyncState = githubSyncState,
                             onImportProfile = viewModel::importProfileMarkdown,
                             onUpdateProfile = viewModel::updateProfileMarkdown,
                             onToggleProfileEnabled = viewModel::setProfileEnabled,
                             onDeleteProfile = viewModel::deleteProfile,
                             onShareProfile = viewModel::shareProfile,
+                            onSyncProfilesFromGitHub = viewModel::syncProfilesFromGitHub,
+                            onClearGitHubToken = viewModel::clearGitHubToken,
                             onShowMessage = viewModel::showInfoMessage,
                             onOpenNotificationAccess = {
                                 WhatsAppNotificationListenerService.openNotificationAccessSettings(context)

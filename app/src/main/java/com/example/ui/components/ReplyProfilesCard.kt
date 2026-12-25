@@ -23,14 +23,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudDownload
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.UploadFile
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
@@ -56,28 +61,38 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
+import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.data.ReplyProfileParser
 import com.example.model.ReplyProfile
 import com.example.model.ReplyProfileParseResult
+import com.example.viewmodel.GitHubProfileSyncUiState
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReplyProfilesCard(
     profiles: List<ReplyProfile>,
+    githubSyncState: GitHubProfileSyncUiState,
     onImportProfile: (rawMarkdown: String, fileName: String?) -> Result<ReplyProfile>,
     onUpdateProfile: (profileId: String, newMarkdown: String) -> Result<ReplyProfile>,
     onToggleEnabled: (profileId: String, enabled: Boolean) -> Unit,
     onDeleteProfile: (profileId: String) -> Unit,
     onShareProfile: (ReplyProfile) -> Unit,
+    onSyncFromGitHub: (repoInput: String, branchInput: String, tokenInput: String) -> Unit,
+    onClearGitHubToken: () -> Unit,
     onShowMessage: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     var editingProfile by remember { mutableStateOf<ReplyProfile?>(null) }
     var deletingProfile by remember { mutableStateOf<ReplyProfile?>(null) }
+    var repoInput by remember(githubSyncState.repoInput) { mutableStateOf(githubSyncState.repoInput) }
+    var branchInput by remember(githubSyncState.branchInput) { mutableStateOf(githubSyncState.branchInput) }
+    var tokenInput by remember { mutableStateOf("") }
+    var showToken by remember { mutableStateOf(false) }
 
     val importLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
@@ -244,18 +259,29 @@ fun ReplyProfilesCard(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         StatusPill(
-                                            text = if (profile.isBuiltIn) "Bawaan" else "Impor",
-                                            containerColor = if (profile.isBuiltIn) {
-                                                MaterialTheme.colorScheme.primaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.secondaryContainer
+                                            text = when {
+                                                profile.isBuiltIn -> "Bawaan"
+                                                profile.isSyncedFromGitHub -> stringResource(R.string.profile_badge_github)
+                                                else -> "Impor"
                                             },
-                                            contentColor = if (profile.isBuiltIn) {
-                                                MaterialTheme.colorScheme.onPrimaryContainer
-                                            } else {
-                                                MaterialTheme.colorScheme.onSecondaryContainer
+                                            containerColor = when {
+                                                profile.isBuiltIn -> MaterialTheme.colorScheme.primaryContainer
+                                                profile.isSyncedFromGitHub -> MaterialTheme.colorScheme.tertiaryContainer
+                                                else -> MaterialTheme.colorScheme.secondaryContainer
+                                            },
+                                            contentColor = when {
+                                                profile.isBuiltIn -> MaterialTheme.colorScheme.onPrimaryContainer
+                                                profile.isSyncedFromGitHub -> MaterialTheme.colorScheme.onTertiaryContainer
+                                                else -> MaterialTheme.colorScheme.onSecondaryContainer
                                             }
                                         )
+                                        if (profile.dualDraft) {
+                                            StatusPill(
+                                                text = stringResource(R.string.profile_badge_dual),
+                                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                                            )
+                                        }
                                     }
                                     Text(
                                         text = "${profile.fileName} · ${profile.questions.size} pertanyaan",
@@ -341,6 +367,173 @@ fun ReplyProfilesCard(
                         }
                     }
                 }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Sinkron manual profil dari folder profil/ di GitHub
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.CloudDownload,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+                Text(
+                    text = stringResource(R.string.profile_github_sync_title),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+            }
+            Text(
+                text = stringResource(R.string.profile_github_sync_desc),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            OutlinedTextField(
+                value = repoInput,
+                onValueChange = { repoInput = it },
+                label = { Text(stringResource(R.string.profile_github_repo_label)) },
+                placeholder = { Text(stringResource(R.string.profile_github_repo_hint)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("github_sync_repo_input")
+            )
+
+            OutlinedTextField(
+                value = branchInput,
+                onValueChange = { branchInput = it },
+                label = { Text(stringResource(R.string.profile_github_branch_label)) },
+                placeholder = { Text(stringResource(R.string.profile_github_branch_hint)) },
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("github_sync_branch_input")
+            )
+
+            OutlinedTextField(
+                value = tokenInput,
+                onValueChange = { tokenInput = it },
+                label = { Text(stringResource(R.string.profile_github_token_label)) },
+                placeholder = {
+                    if (githubSyncState.hasSavedToken) {
+                        Text("•••••••• (biarkan kosong untuk pakai token tersimpan)")
+                    } else {
+                        Text("ghp_… (kosongkan jika repo publik)")
+                    }
+                },
+                singleLine = true,
+                visualTransformation = if (showToken) VisualTransformation.None else PasswordVisualTransformation(),
+                trailingIcon = {
+                    IconButton(onClick = { showToken = !showToken }) {
+                        Icon(
+                            imageVector = if (showToken) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
+                            contentDescription = if (showToken) "Sembunyikan token" else "Tampilkan token"
+                        )
+                    }
+                },
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("github_sync_token_input")
+            )
+
+            if (githubSyncState.hasSavedToken) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Lock,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.profile_github_token_saved),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+                    TextButton(
+                        onClick = {
+                            tokenInput = ""
+                            onClearGitHubToken()
+                        },
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("github_sync_clear_token_button")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.profile_github_clear_token),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                    }
+                }
+            }
+
+            Button(
+                onClick = {
+                    onSyncFromGitHub(repoInput, branchInput, tokenInput)
+                    tokenInput = ""
+                },
+                enabled = !githubSyncState.isSyncing && repoInput.isNotBlank(),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .testTag("github_sync_now_button")
+            ) {
+                if (githubSyncState.isSyncing) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(18.dp),
+                        strokeWidth = 2.dp,
+                        color = MaterialTheme.colorScheme.onPrimary
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text("Menyinkronkan…")
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.CloudDownload,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(stringResource(R.string.profile_github_sync_button))
+                }
+            }
+
+            githubSyncState.errorMessage?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.testTag("github_sync_error_text")
+                )
+            }
+
+            val summaryText = githubSyncState.successMessage ?: githubSyncState.lastSyncSummary.takeIf { it.isNotBlank() }
+            if (summaryText != null && githubSyncState.errorMessage == null) {
+                Text(
+                    text = summaryText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.secondary,
+                    modifier = Modifier.testTag("github_sync_summary_text")
+                )
             }
         }
     }

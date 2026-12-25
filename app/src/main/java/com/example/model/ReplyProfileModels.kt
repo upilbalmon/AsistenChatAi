@@ -16,7 +16,9 @@ data class ReplyProfile(
     val rulesText: String,
     val rawMarkdown: String,
     val isBuiltIn: Boolean = false,
-    val isEnabled: Boolean = true
+    val isEnabled: Boolean = true,
+    val dualDraft: Boolean = false,
+    val isSyncedFromGitHub: Boolean = false
 )
 
 data class ParsedReplyProfile(
@@ -25,7 +27,8 @@ data class ParsedReplyProfile(
     val styleText: String,
     val questions: List<ProfileQuestion>,
     val rulesText: String,
-    val rawMarkdown: String
+    val rawMarkdown: String,
+    val dualDraft: Boolean = false
 )
 
 sealed interface ReplyProfileParseResult {
@@ -49,4 +52,61 @@ sealed interface ProfileMatchResult {
 data class ProfileQuestionAnalysis(
     val unanswered: List<ProfileQuestion>,
     val skippedAlreadyAnswered: List<ProfileQuestion>
+)
+
+/**
+ * Dua varian draf balasan untuk kasus sensitif (lunak dan tegas).
+ */
+data class DualDrafts(
+    val soft: String,
+    val firm: String
+)
+
+/**
+ * Item permintaan hasil pemecahan pesan rumit oleh AI.
+ */
+data class ExtractedRequestItem(
+    val id: Int,
+    val text: String,
+    val alreadyAnswered: Boolean = false,
+    val detectedAnswer: String? = null
+)
+
+/**
+ * Hasil pemecahan pesan rumit menjadi daftar permintaan dan batasan.
+ */
+data class ComplexMessageAnalysis(
+    val isComplex: Boolean,
+    val requests: List<ExtractedRequestItem>,
+    val constraints: List<String>,
+    val summary: String = ""
+)
+
+/**
+ * Pertentangan antara jawaban pengguna dan batasan dalam pesan.
+ */
+data class ConstraintConflict(
+    val requestText: String,
+    val userAnswer: String,
+    val constraintText: String,
+    val reason: String
+)
+
+data class GitHubRepoSpec(
+    val owner: String,
+    val repo: String,
+    val branch: String = ""
+) {
+    val slug: String get() = "$owner/$repo"
+}
+
+data class FetchedProfileFile(
+    val fileName: String,
+    val content: String
+)
+
+data class ProfileSyncResult(
+    val syncedCount: Int,
+    val skippedInvalid: List<String>,
+    val totalProfilesAfter: Int
 )

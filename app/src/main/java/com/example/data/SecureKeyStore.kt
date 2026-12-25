@@ -97,6 +97,29 @@ class SecureKeyStore(context: Context) {
         clearSecret(KEY_BACKUP_CIPHERTEXT, KEY_BACKUP_FALLBACK, KEY_BACKUP_IS_ENCRYPTED)
     }
 
+    fun saveGitHubToken(token: String) {
+        saveSecret(
+            rawValue = token.trim(),
+            alias = KEY_GITHUB_ALIAS,
+            cipherKey = KEY_GITHUB_CIPHERTEXT,
+            fallbackKey = KEY_GITHUB_FALLBACK,
+            encryptedFlagKey = KEY_GITHUB_IS_ENCRYPTED
+        )
+    }
+
+    fun getGitHubToken(): String = getSecret(
+        alias = KEY_GITHUB_ALIAS,
+        cipherKey = KEY_GITHUB_CIPHERTEXT,
+        fallbackKey = KEY_GITHUB_FALLBACK,
+        encryptedFlagKey = KEY_GITHUB_IS_ENCRYPTED
+    ).trim()
+
+    fun hasGitHubToken(): Boolean = getGitHubToken().isNotEmpty()
+
+    fun clearGitHubToken() {
+        clearSecret(KEY_GITHUB_CIPHERTEXT, KEY_GITHUB_FALLBACK, KEY_GITHUB_IS_ENCRYPTED)
+    }
+
     private fun saveSecret(
         rawValue: String,
         alias: String,
@@ -206,6 +229,7 @@ class SecureKeyStore(context: Context) {
         private const val ANDROID_KEYSTORE = "AndroidKeyStore"
         private const val KEY_ALIAS = "asistenchat_api_key_master"
         private const val KEY_BACKUP_ALIAS = "asistenchat_backup_api_key_master"
+        private const val KEY_GITHUB_ALIAS = "asistenchat_github_token_master"
         private const val TRANSFORMATION = "AES/GCM/NoPadding"
         private const val KEY_API_CIPHERTEXT = "enc_api_key"
         private const val KEY_API_FALLBACK = "enc_api_key_fb"
@@ -213,6 +237,9 @@ class SecureKeyStore(context: Context) {
         private const val KEY_BACKUP_CIPHERTEXT = "enc_backup_api_key"
         private const val KEY_BACKUP_FALLBACK = "enc_backup_api_key_fb"
         private const val KEY_BACKUP_IS_ENCRYPTED = "is_backup_keystore_encrypted"
+        private const val KEY_GITHUB_CIPHERTEXT = "enc_github_token"
+        private const val KEY_GITHUB_FALLBACK = "enc_github_token_fb"
+        private const val KEY_GITHUB_IS_ENCRYPTED = "is_github_keystore_encrypted"
 
         private const val GEMINI_AQ_PREFIX = "AQ."
         private const val MIN_GEMINI_AQ_KEY_LENGTH = 12

@@ -59,7 +59,32 @@ data class ComposerState(
     val isSending: Boolean = false,
     val lastProfileId: String? = null,
     val lastProfileName: String? = null,
-    val lastProfileAnswers: Map<Int, String> = emptyMap()
+    val lastProfileAnswers: Map<Int, String> = emptyMap(),
+    val dualDrafts: com.example.model.DualDrafts? = null,
+    val selectedDraftVariant: String? = null,
+    val lastComplexAnalysis: com.example.model.ComplexMessageAnalysis? = null,
+    val lastRequestAnswers: Map<Int, String> = emptyMap(),
+    val lastConflictSolutions: Map<Int, String> = emptyMap(),
+    val lastRequestedDualDraft: Boolean = false
+)
+
+data class GitHubProfileSyncUiState(
+    val repoInput: String = "",
+    val branchInput: String = "",
+    val hasSavedToken: Boolean = false,
+    val isSyncing: Boolean = false,
+    val lastSyncSummary: String = "",
+    val lastSyncTimestamp: Long = 0L,
+    val errorMessage: String? = null,
+    val successMessage: String? = null
+)
+
+data class ComplexAnalysisUiState(
+    val isAnalyzing: Boolean = false,
+    val isCheckingConflicts: Boolean = false,
+    val analysis: com.example.model.ComplexMessageAnalysis? = null,
+    val conflicts: List<com.example.model.ConstraintConflict> = emptyList(),
+    val errorMessage: String? = null
 )
 
 data class NewChatState(
@@ -75,6 +100,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val container = (application as AsistenChatApplication).container
     private val prefsRepo = container.preferencesRepository
     private val profileRepo = container.replyProfileRepository
+    private val secureKeyStore = container.secureKeyStore
+    private val gitHubSyncClient = container.gitHubProfileSyncClient
     private val chatRepo = container.chatRepository
     private val aiApiClient = container.aiApiClient
     private val aiAssistantService = container.aiAssistantService
@@ -177,6 +204,20 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _backupTestState = MutableStateFlow(ApiKeyTestUiState())
     val backupTestState: StateFlow<ApiKeyTestUiState> = _backupTestState.asStateFlow()
 
+    private val _githubSyncState = MutableStateFlow(
+        GitHubProfileSyncUiState(
+            repoInput = profileRepo.getGitHubRepoInput(),
+            branchInput = profileRepo.getGitHubBranchInput(),
+            hasSavedToken = secureKeyStore.hasGitHubToken(),
+            lastSyncSummary = profileRepo.getLastGitHubSyncSummary(),
+            lastSyncTimestamp = profileRepo.getLastGitHubSyncTimestamp()
+        )
+    )
+    val githubSyncState: StateFlow<GitHubProfileSyncUiState> = _githubSyncState.asStateFlow()
+
+    private val _complexAnalysisState = MutableStateFlow(ComplexAnalysisUiState())
+    val complexAnalysisState: StateFlow<ComplexAnalysisUiState> = _complexAnalysisState.asStateFlow()
+
     private var primaryTestJob: Job? = null
     private var backupTestJob: Job? = null
 
@@ -198,6 +239,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun openChat(contactKey: String) {
         _activeContactKey.value = contactKey
         _composerState.value = ComposerState()
+        _complexAnalysisState.value = ComplexAnalysisUiState()
         viewModelScope.launch {
             chatRepo.markContactRead(contactKey)
         }
@@ -206,11 +248,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun closeChat() {
         _activeContactKey.value = null
         _composerState.value = ComposerState()
+        _complexAnalysisState.value = ComplexAnalysisUiState()
     }
 
     fun updateComposerText(newText: String) {
         _composerState.value = _composerState.value.copy(
             text = newText,
+            aiError = null
+        )
+    }
+
+    fun selectDualDraftVariant(variant: String) {
+        val current = _composerState.value
+        val dual = current.dualDrafts ?: return
+        val nextText = if (variant == "tegas") dual.firm else dual.soft
+        _composerState.value = current.copy(
+            text = nextText,
+            selectedDraftVariant = variant,
             aiError = null
         )
     }
@@ -225,6 +279,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastAiLabel = null,
             lastAiProviderLabel = null,
             usedBackupKey = false,
+            dualDrafts = null,
+            selectedDraftVariant = null,
             aiError = null
         )
     }
@@ -241,8 +297,80 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             inputOverride = baseInput,
             keepOriginal = true,
             activeProfile = reusedProfile,
-            profileAnswers = current.lastProfileAnswers
+            profileAnswers = current.lastProfileAnswers,
+            complexAnalysis = current.lastComplexAnalysis,
+            requestAnswers = current.lastRequestAnswers,
+            conflictSolutions = current.lastConflictSolutions,
+            requestDualDraft = current.lastRequestedDualDraft
         )
+    }
+
+    fun analyzeActiveChatComplexity(activeProfile: ReplyProfile? = null) {
+        val thread = activeThread.value ?: return
+        val currentSettings = settings.value
+        if (!currentSettings.hasAnyApiConfigured) {
+            _complexAnalysisState.value = _complexAnalysisState.value.copy(
+                errorMessage = "Atur API Key terlebih dulu di Pengaturan."
+            )
+            return
+        }
+        _complexAnalysisState.value = ComplexAnalysisUiState(isAnalyzing = true)
+        viewModelScope.launch {
+            val recent = chatRepo.getLastMessagesForAiContext(thread.contactKey)
+            val result = aiAssistantService.analyzeComplexMessage(
+                settings = currentSettings,
+                recentMessages = recent,
+                contactName = thread.senderName,
+                activeProfile = activeProfile
+            )
+            result.onSuccess { analysis ->
+                _complexAnalysisState.value = ComplexAnalysisUiState(
+                    isAnalyzing = false,
+                    analysis = analysis
+                )
+            }.onFailure { err ->
+                _complexAnalysisState.value = ComplexAnalysisUiState(
+                    isAnalyzing = false,
+                    errorMessage = err.message ?: "Gagal memecah pesan rumit."
+                )
+            }
+        }
+    }
+
+    fun checkAnswerConflicts(
+        profile: ReplyProfile?,
+        analysis: com.example.model.ComplexMessageAnalysis,
+        requestAnswers: Map<Int, String>,
+        onComplete: (List<com.example.model.ConstraintConflict>) -> Unit
+    ) {
+        if (analysis.constraints.isEmpty() || requestAnswers.values.all { it.isBlank() }) {
+            onComplete(emptyList())
+            return
+        }
+        val currentSettings = settings.value
+        _complexAnalysisState.value = _complexAnalysisState.value.copy(
+            isCheckingConflicts = true,
+            errorMessage = null
+        )
+        viewModelScope.launch {
+            val result = aiAssistantService.checkConstraintConflicts(
+                settings = currentSettings,
+                requests = analysis.requests,
+                constraints = analysis.constraints,
+                answers = requestAnswers,
+                activeProfile = profile
+            )
+            val conflicts = result.getOrDefault(emptyList())
+            _complexAnalysisState.value = _complexAnalysisState.value.copy(
+                isCheckingConflicts = false,
+                conflicts = conflicts
+            )
+            onComplete(conflicts)
+        }
+    }
+
+    fun clearComplexAnalysis() {
+        _complexAnalysisState.value = ComplexAnalysisUiState()
     }
 
     fun runAiAction(
@@ -250,7 +378,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         inputOverride: String? = null,
         keepOriginal: Boolean = false,
         activeProfile: ReplyProfile? = null,
-        profileAnswers: Map<Int, String> = emptyMap()
+        profileAnswers: Map<Int, String> = emptyMap(),
+        complexAnalysis: com.example.model.ComplexMessageAnalysis? = null,
+        requestAnswers: Map<Int, String> = emptyMap(),
+        conflictSolutions: Map<Int, String> = emptyMap(),
+        requestDualDraft: Boolean = false
     ) {
         val thread = activeThread.value ?: return
         val currentSettings = settings.value
@@ -287,7 +419,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             originalTextBeforeAi = savedOriginal,
             lastProfileId = activeProfile?.id,
             lastProfileName = activeProfile?.name,
-            lastProfileAnswers = profileAnswers
+            lastProfileAnswers = profileAnswers,
+            lastComplexAnalysis = complexAnalysis,
+            lastRequestAnswers = requestAnswers,
+            lastConflictSolutions = conflictSolutions,
+            lastRequestedDualDraft = requestDualDraft
         )
 
         viewModelScope.launch {
@@ -299,7 +435,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 composerText = sourceText,
                 contactName = thread.senderName,
                 activeProfile = activeProfile,
-                profileAnswers = profileAnswers
+                profileAnswers = profileAnswers,
+                complexAnalysis = complexAnalysis,
+                requestAnswers = requestAnswers,
+                conflictSolutions = conflictSolutions,
+                requestDualDraft = requestDualDraft
             )
             result.onSuccess { outcome ->
                 val label = if (activeProfile != null) {
@@ -323,7 +463,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     hasAiDraftApplied = true,
                     lastProfileId = activeProfile?.id,
                     lastProfileName = activeProfile?.name,
-                    lastProfileAnswers = profileAnswers
+                    lastProfileAnswers = profileAnswers,
+                    dualDrafts = outcome.dualDrafts,
+                    selectedDraftVariant = if (outcome.dualDrafts != null) "lunak" else null,
+                    lastComplexAnalysis = complexAnalysis,
+                    lastRequestAnswers = requestAnswers,
+                    lastConflictSolutions = conflictSolutions,
+                    lastRequestedDualDraft = requestDualDraft
                 )
             }.onFailure { error ->
                 val msg = error.message ?: "Gagal menghubungi AI."
@@ -462,6 +608,98 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     fun setActiveContactProfileSelection(selection: String) {
         val key = _activeContactKey.value ?: return
         profileRepo.setContactProfileSelection(key, selection)
+    }
+
+    fun clearGitHubToken() {
+        secureKeyStore.clearGitHubToken()
+        _githubSyncState.value = _githubSyncState.value.copy(
+            hasSavedToken = false,
+            errorMessage = null,
+            successMessage = "Token GitHub dihapus."
+        )
+        _toastMessage.value = "Token GitHub dihapus."
+    }
+
+    fun syncProfilesFromGitHub(
+        repoInput: String,
+        branchInput: String,
+        tokenInput: String
+    ) {
+        if (_githubSyncState.value.isSyncing) return
+        val specResult = com.example.data.GitHubProfileSyncClient.parseRepoSpec(repoInput, branchInput)
+        if (specResult.isFailure) {
+            val errMsg = specResult.exceptionOrNull()?.message ?: "Format repositori GitHub tidak valid."
+            _githubSyncState.value = _githubSyncState.value.copy(
+                repoInput = repoInput.trim(),
+                branchInput = branchInput.trim(),
+                errorMessage = errMsg,
+                successMessage = null
+            )
+            _toastMessage.value = errMsg
+            return
+        }
+        val spec = specResult.getOrThrow()
+
+        // Simpan repo/branch & token opsional secara terenkripsi bila diisi baru
+        profileRepo.saveGitHubRepoConfig(repoInput.trim(), branchInput.trim())
+        val trimmedNewToken = tokenInput.trim()
+        val effectiveToken = if (trimmedNewToken.isNotEmpty()) {
+            secureKeyStore.saveGitHubToken(trimmedNewToken)
+            trimmedNewToken
+        } else {
+            secureKeyStore.getGitHubToken()
+        }
+
+        _githubSyncState.value = _githubSyncState.value.copy(
+            repoInput = repoInput.trim(),
+            branchInput = branchInput.trim(),
+            hasSavedToken = effectiveToken.isNotEmpty(),
+            isSyncing = true,
+            errorMessage = null,
+            successMessage = null
+        )
+
+        viewModelScope.launch {
+            val fetchResult = gitHubSyncClient.fetchMarkdownProfiles(spec, effectiveToken)
+            fetchResult.onSuccess { files ->
+                val applyResult = profileRepo.applySyncedProfiles(files)
+                applyResult.onSuccess { syncRes ->
+                    val summary = buildString {
+                        append("${syncRes.syncedCount} profil disinkron dari ${spec.slug}")
+                        if (syncRes.skippedInvalid.isNotEmpty()) {
+                            append(" (${syncRes.skippedInvalid.size} dilewati karena format tidak valid)")
+                        }
+                        append(".")
+                    }
+                    val now = System.currentTimeMillis()
+                    profileRepo.saveGitHubSyncStatus(summary, now)
+                    _githubSyncState.value = _githubSyncState.value.copy(
+                        isSyncing = false,
+                        lastSyncSummary = summary,
+                        lastSyncTimestamp = now,
+                        errorMessage = null,
+                        successMessage = summary
+                    )
+                    _toastMessage.value = summary
+                }.onFailure { err ->
+                    val msg = err.message ?: "Gagal menerapkan profil hasil sinkron. Profil lama tetap dipakai."
+                    _githubSyncState.value = _githubSyncState.value.copy(
+                        isSyncing = false,
+                        errorMessage = msg,
+                        successMessage = null
+                    )
+                    _toastMessage.value = msg
+                }
+            }.onFailure { err ->
+                val msg = err.message ?: "Sinkron GitHub gagal. Profil lama tetap dipakai."
+                _githubSyncState.value = _githubSyncState.value.copy(
+                    isSyncing = false,
+                    errorMessage = msg,
+                    successMessage = null
+                )
+                _toastMessage.value = msg
+            }
+        }
     }
 
     // --- Pengaturan Sumber Chat ---

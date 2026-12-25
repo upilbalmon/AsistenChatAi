@@ -10,6 +10,7 @@ import com.example.data.AiApiClient
 import com.example.data.AppPreferencesRepository
 import com.example.data.ChatDatabase
 import com.example.data.ChatRepository
+import com.example.data.GitHubProfileSyncClient
 import com.example.data.ReplyProfileRepository
 import com.example.data.SecureKeyStore
 import com.example.service.AiAssistantService
@@ -23,9 +24,10 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
-    private val secureKeyStore = SecureKeyStore(appContext)
+    val secureKeyStore = SecureKeyStore(appContext)
     val preferencesRepository = AppPreferencesRepository(appContext, secureKeyStore)
     val replyProfileRepository = ReplyProfileRepository(appContext)
+    val gitHubProfileSyncClient = GitHubProfileSyncClient()
     private val database = ChatDatabase.getInstance(appContext)
     val chatRepository = ChatRepository(database.chatMessageDao())
     val aiApiClient = AiApiClient()

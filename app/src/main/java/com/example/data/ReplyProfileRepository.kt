@@ -3,6 +3,8 @@ package com.example.data
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import com.example.model.FetchedProfileFile
+import com.example.model.ProfileSyncResult
 import com.example.model.ReplyProfile
 import com.example.model.ReplyProfileParseResult
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -74,6 +76,7 @@ class ReplyProfileRepository(
         ensureDirectory()
         val disabledIds = prefs.getStringSet(KEY_DISABLED_IDS, emptySet()).orEmpty()
         val builtInIds = prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty()
+        val syncedIds = prefs.getStringSet(KEY_SYNCED_IDS, emptySet()).orEmpty()
 
         val loaded = profilesDir.listFiles()
             ?.filter { it.isFile && it.name.endsWith(".md", ignoreCase = true) }
@@ -94,7 +97,9 @@ class ReplyProfileRepository(
                     rulesText = parsed.rulesText,
                     rawMarkdown = parsed.rawMarkdown,
                     isBuiltIn = id in builtInIds,
-                    isEnabled = id !in disabledIds
+                    isEnabled = id !in disabledIds,
+                    dualDraft = parsed.dualDraft,
+                    isSyncedFromGitHub = id in syncedIds
                 )
             }
             .orEmpty()
@@ -158,9 +163,99 @@ class ReplyProfileRepository(
                 rulesText = parsed.rulesText,
                 rawMarkdown = parsed.rawMarkdown,
                 isBuiltIn = false,
-                isEnabled = true
+                isEnabled = true,
+                dualDraft = parsed.dualDraft,
+                isSyncedFromGitHub = false
             )
         return Result.success(saved)
+    }
+
+    /**
+     * Menerapkan file profil hasil sinkronisasi GitHub secara aman:
+     * - Seluruh file divalidasi lebih dulu; file yang salah format dilewati tanpa merusak profil lama.
+     * - Tidak pernah menghapus profil lokal yang sudah ada.
+     * - Status aktif/nonaktif profil lama tetap dipertahankan; profil baru langsung aktif.
+     */
+    fun applySyncedProfiles(fetchedFiles: List<FetchedProfileFile>): Result<ProfileSyncResult> {
+        ensureDirectory()
+        val validEntries = mutableListOf<Pair<String, String>>()
+        val skippedInvalid = mutableListOf<String>()
+
+        for (file in fetchedFiles) {
+            val parseResult = ReplyProfileParser.parse(file.content)
+            when (parseResult) {
+                is ReplyProfileParseResult.Success -> {
+                    val safeId = ReplyProfileParser.slugify(file.fileName)
+                    validEntries.add(safeId to parseResult.profile.rawMarkdown)
+                }
+                is ReplyProfileParseResult.Error -> {
+                    skippedInvalid.add("${file.fileName}: ${parseResult.message}")
+                }
+            }
+        }
+
+        if (validEntries.isEmpty()) {
+            val detail = skippedInvalid.firstOrNull() ?: "tidak ada file .md valid."
+            return Result.failure(
+                IllegalArgumentException("Tidak ada profil valid dari GitHub ($detail). Profil lama tetap dipakai.")
+            )
+        }
+
+        val syncedIds = HashSet(prefs.getStringSet(KEY_SYNCED_IDS, emptySet()).orEmpty())
+        var writtenCount = 0
+        for ((safeId, markdown) in validEntries) {
+            val targetFile = File(profilesDir, "$safeId.md")
+            val insideDir = runCatching {
+                targetFile.canonicalFile.parentFile?.canonicalPath == profilesDir.canonicalPath
+            }.getOrDefault(false)
+            if (!insideDir) {
+                skippedInvalid.add("$safeId.md: nama file tidak aman.")
+                continue
+            }
+            runCatching {
+                targetFile.writeText(markdown, Charsets.UTF_8)
+                syncedIds.add(safeId)
+                writtenCount++
+            }.onFailure { err ->
+                skippedInvalid.add("$safeId.md: ${err.message ?: "gagal menulis file"}")
+            }
+        }
+
+        if (writtenCount == 0) {
+            return Result.failure(
+                IllegalStateException("Gagal menyimpan profil hasil sinkron. Profil lama tetap dipakai.")
+            )
+        }
+
+        prefs.edit().putStringSet(KEY_SYNCED_IDS, syncedIds).apply()
+        reloadProfiles()
+
+        return Result.success(
+            ProfileSyncResult(
+                syncedCount = writtenCount,
+                skippedInvalid = skippedInvalid,
+                totalProfilesAfter = _profiles.value.size
+            )
+        )
+    }
+
+    fun getGitHubRepoInput(): String = prefs.getString(KEY_GITHUB_REPO, "").orEmpty()
+    fun getGitHubBranchInput(): String = prefs.getString(KEY_GITHUB_BRANCH, "").orEmpty()
+    fun getLastGitHubSyncSummary(): String = prefs.getString(KEY_GITHUB_LAST_SUMMARY, "").orEmpty()
+    fun getLastGitHubSyncTimestamp(): Long = prefs.getLong(KEY_GITHUB_LAST_TIME, 0L)
+
+    fun saveGitHubRepoConfig(repoInput: String, branchInput: String) {
+        prefs.edit()
+            .putString(KEY_GITHUB_REPO, repoInput.trim())
+            .putString(KEY_GITHUB_BRANCH, branchInput.trim())
+            .apply()
+    }
+
+    fun saveGitHubSyncStatus(summary: String, timestamp: Long) {
+        prefs.edit()
+            .putString(KEY_GITHUB_LAST_SUMMARY, summary)
+            .putLong(KEY_GITHUB_LAST_TIME, timestamp)
+            .apply()
     }
 
     fun updateProfile(profileId: String, newMarkdown: String): Result<ReplyProfile> {
@@ -214,9 +309,12 @@ class ReplyProfileRepository(
             disabled.remove(profileId)
             val builtIn = HashSet(prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty())
             builtIn.remove(profileId)
+            val synced = HashSet(prefs.getStringSet(KEY_SYNCED_IDS, emptySet()).orEmpty())
+            synced.remove(profileId)
             prefs.edit()
                 .putStringSet(KEY_DISABLED_IDS, disabled)
                 .putStringSet(KEY_BUILT_IN_IDS, builtIn)
+                .putStringSet(KEY_SYNCED_IDS, synced)
                 .apply()
 
             // Kembalikan kontak yang memakai profil terhapus ke mode Otomatis
@@ -306,8 +404,13 @@ class ReplyProfileRepository(
         private const val PREFS_NAME = "asistenchat_reply_profiles"
         private const val KEY_BUILT_IN_SEEDED = "builtin_seeded_v1"
         private const val KEY_BUILT_IN_IDS = "builtin_profile_ids"
+        private const val KEY_SYNCED_IDS = "synced_profile_ids"
         private const val KEY_DISABLED_IDS = "disabled_profile_ids"
         private const val KEY_CONTACT_SELECTIONS = "contact_profile_selections_json"
+        private const val KEY_GITHUB_REPO = "github_sync_repo"
+        private const val KEY_GITHUB_BRANCH = "github_sync_branch"
+        private const val KEY_GITHUB_LAST_SUMMARY = "github_sync_last_summary"
+        private const val KEY_GITHUB_LAST_TIME = "github_sync_last_time"
         private val BUILT_IN_FILES = listOf("kerja.md", "obrolan-santai.md")
     }
 }
