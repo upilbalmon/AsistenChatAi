@@ -1,14 +1,20 @@
 package com.example.ui.components
 
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -17,18 +23,22 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckBox
 import androidx.compose.material.icons.filled.Description
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -39,11 +49,8 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -53,10 +60,12 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.data.ReplyProfileMatcher
 import com.example.data.ReplyProfileRepository
 import com.example.model.ComplexMessageAnalysis
 import com.example.model.ConstraintConflict
 import com.example.model.ProfileQuestion
+import com.example.model.ProfileWizardState
 import com.example.model.ReplyProfile
 import com.example.viewmodel.ComplexAnalysisUiState
 
@@ -219,38 +228,36 @@ private fun ProfileOptionRow(
 }
 
 /**
- * Sheet pertanyaan interaktif profil + pemecahan pesan rumit (daftar permintaan,
- * tanda centang yang sudah terjawab, dan batasan) + opsi dua draf (lunak & tegas).
+ * Wizard pertanyaan profil (panel bawah, satu pertanyaan per langkah, maks. 5 langkah).
+ * Semua state disimpan di ViewModel agar jawaban dan langkah tidak hilang saat Kembali
+ * maupun saat layar diputar.
  */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ProfileQuestionSheet(
-    profile: ReplyProfile,
-    unansweredQuestions: List<ProfileQuestion>,
-    skippedAlreadyAnswered: List<ProfileQuestion>,
+    wizardState: ProfileWizardState,
     complexState: ComplexAnalysisUiState,
+    onSelectOption: (String) -> Unit,
+    onDraftInputChange: (String) -> Unit,
+    onNext: () -> Unit,
+    onBack: () -> Unit,
+    onSkip: () -> Unit,
+    onGenerateNow: () -> Unit,
+    onCancel: () -> Unit,
+    onToggleDualDraft: (Boolean) -> Unit,
+    onToggleComplexSection: () -> Unit,
     onAnalyzeComplexity: () -> Unit,
-    onGenerateDraft: (
-        profileAnswers: Map<Int, String>,
-        complexAnalysis: ComplexMessageAnalysis?,
-        requestAnswers: Map<Int, String>,
-        wantDualDraft: Boolean
-    ) -> Unit,
-    onDismiss: () -> Unit
+    onRequestAnswerChange: (Int, String) -> Unit
 ) {
+    val profile = wizardState.profile ?: return
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val answers = remember(profile.id, unansweredQuestions) {
-        mutableStateMapOf<Int, String>()
-    }
-    val requestAnswers = remember(complexState.analysis) {
-        mutableStateMapOf<Int, String>()
-    }
-    var wantDualDraft by remember(profile.id) {
-        mutableStateOf(profile.dualDraft)
-    }
+    val currentQuestion = wizardState.currentQuestion
+    val totalSteps = wizardState.totalSteps
+    val stepDisplay = wizardState.stepNumberDisplay
+    val progressFraction = if (totalSteps > 0) stepDisplay.toFloat() / totalSteps.toFloat() else 1f
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = onCancel,
         sheetState = sheetState
     ) {
         Column(
@@ -261,217 +268,171 @@ fun ProfileQuestionSheet(
                 .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            // Header: Nama profil & penanda langkah ("2 dari 5")
             Row(
+                modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
-                Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(22.dp)
-                )
-                Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
                     Text(
                         text = profile.name,
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onSurface
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    Text(
-                        text = stringResource(R.string.profile_questions_subtitle),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                }
+                if (totalSteps > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier.testTag("wizard_step_indicator")
+                    ) {
+                        Text(
+                            text = stringResource(R.string.wizard_step_format, stepDisplay, totalSteps),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                        )
+                    }
                 }
             }
 
-            // Daftar centang pertanyaan profil yang sudah terjawab di chat
-            if (skippedAlreadyAnswered.isNotEmpty()) {
+            if (totalSteps > 0) {
+                LinearProgressIndicator(
+                    progress = { progressFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(50)),
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = MaterialTheme.colorScheme.surfaceVariant
+                )
+            }
+
+            // Catatan langkah yang dilewati otomatis karena sudah terjawab di chat
+            if (wizardState.skippedAlreadyAnswered.isNotEmpty()) {
                 Surface(
-                    shape = RoundedCornerShape(12.dp),
+                    shape = RoundedCornerShape(10.dp),
                     color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("profile_answered_checklist")
                 ) {
-                    Column(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.profile_questions_auto_skipped, skippedAlreadyAnswered.size),
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSecondaryContainer
-                        )
-                        skippedAlreadyAnswered.forEach { q ->
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.CheckBox,
-                                    contentDescription = stringResource(R.string.profile_complex_answered_badge),
-                                    tint = MaterialTheme.colorScheme.secondary,
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Text(
-                                    text = "${q.number}. ${q.text}",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Tombol/hasil pemecahan pesan rumit
-            if (complexState.isAnalyzing) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
                     Row(
-                        modifier = Modifier.padding(12.dp),
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        CircularProgressIndicator(
-                            modifier = Modifier.size(16.dp),
-                            strokeWidth = 2.dp
-                        )
-                        Text(
-                            text = stringResource(R.string.profile_complex_analyzing),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer
-                        )
-                    }
-                }
-            } else {
-                val analysis = complexState.analysis
-                if (analysis == null) {
-                    OutlinedButton(
-                        onClick = onAnalyzeComplexity,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .testTag("profile_analyze_complex_button")
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.AccountTree,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
+                            imageVector = Icons.Filled.CheckBox,
+                            contentDescription = stringResource(R.string.profile_complex_answered_badge),
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Text(stringResource(R.string.profile_complex_breakdown_button))
-                    }
-                    complexState.errorMessage?.let { err ->
                         Text(
-                            text = err,
+                            text = stringResource(
+                                R.string.wizard_auto_skipped_note,
+                                wizardState.skippedAlreadyAnswered.size
+                            ),
                             style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.error
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
                         )
                     }
-                } else {
-                    ComplexBreakdownSection(
-                        analysis = analysis,
-                        requestAnswers = requestAnswers
+                }
+            }
+
+            if (currentQuestion == null) {
+                // Semua pertanyaan profil sudah terjawab di chat
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = stringResource(R.string.wizard_ready_title),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = stringResource(R.string.wizard_ready_desc),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-            }
-
-            // Pertanyaan profil yang belum terjawab
-            if (unansweredQuestions.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
-            }
-
-            unansweredQuestions.forEachIndexed { idx, question ->
-                if (idx > 0) {
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                }
-                val currentValue = answers[question.number].orEmpty()
-
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
-                        Text(
-                            text = "${question.number}. ${question.text}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            modifier = Modifier.weight(1f)
-                        )
-                        TextButton(
-                            onClick = { answers[question.number] = "" },
-                            modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .testTag("skip_question_${question.number}")
-                        ) {
-                            Text(stringResource(R.string.profile_question_skip))
+            } else {
+                // Satu pertanyaan per langkah dengan animasi transisi ringan
+                AnimatedContent(
+                    targetState = wizardState.currentStepIndex,
+                    transitionSpec = {
+                        val forward = targetState >= initialState
+                        (slideInHorizontally(animationSpec = tween(180)) { width ->
+                            if (forward) width / 4 else -width / 4
+                        } + fadeIn(tween(180))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(140)) { width ->
+                                if (forward) -width / 4 else width / 4
+                            } + fadeOut(tween(140)))
+                    },
+                    label = "wizard_step_content"
+                ) { stepIdx ->
+                    val stepQuestion = wizardState.steps.getOrNull(stepIdx) ?: currentQuestion
+                    val savedValue = wizardState.answers[stepQuestion.number].orEmpty()
+                    val hasUncheckedOption = ReplyProfileMatcher.isStatusQuestion(stepQuestion) &&
+                        stepQuestion.options.any {
+                            ReplyProfileMatcher.isUncheckedStatusAnswer(stepQuestion, it)
                         }
-                    }
 
-                    if (question.options.isNotEmpty()) {
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            question.options.forEach { option ->
-                                val selected = currentValue.equals(option, ignoreCase = true)
-                                FilterChip(
-                                    selected = selected,
-                                    onClick = {
-                                        answers[question.number] = if (selected) "" else option
-                                    },
-                                    label = { Text(option) },
-                                    modifier = Modifier.heightIn(min = 48.dp)
-                                )
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        Text(
+                            text = stepQuestion.text,
+                            style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.testTag("wizard_question_title")
+                        )
+
+                        if (hasUncheckedOption) {
+                            Text(
+                                text = stringResource(R.string.wizard_unchecked_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        // Ketuk pilihan langsung lanjut ke langkah berikutnya
+                        if (stepQuestion.options.isNotEmpty()) {
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                stepQuestion.options.forEachIndexed { optIdx, option ->
+                                    val isSelected = savedValue.equals(option, ignoreCase = true)
+                                    WizardOptionCard(
+                                        label = option,
+                                        isSelected = isSelected,
+                                        testTag = "wizard_option_${stepQuestion.number}_$optIdx",
+                                        onClick = { onSelectOption(option) }
+                                    )
+                                }
                             }
                         }
+
+                        // Isian bebas dengan tombol Lanjut di setiap langkah
+                        OutlinedTextField(
+                            value = wizardState.draftInputText,
+                            onValueChange = onDraftInputChange,
+                            placeholder = { Text(stringResource(R.string.wizard_free_input_hint)) },
+                            singleLine = false,
+                            maxLines = 3,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("wizard_free_input")
+                        )
                     }
-
-                    OutlinedTextField(
-                        value = currentValue,
-                        onValueChange = { answers[question.number] = it },
-                        placeholder = { Text(stringResource(R.string.profile_question_input_hint)) },
-                        singleLine = false,
-                        maxLines = 3,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("profile_question_input_${question.number}")
-                    )
-                }
-            }
-
-            // Opsi dua draf (lunak & tegas) untuk kasus sensitif
-            Surface(
-                shape = RoundedCornerShape(12.dp),
-                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text(
-                        text = stringResource(R.string.profile_dual_draft_toggle),
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Switch(
-                        checked = wantDualDraft,
-                        onCheckedChange = { wantDualDraft = it },
-                        modifier = Modifier.testTag("profile_dual_draft_switch")
-                    )
                 }
             }
 
@@ -494,35 +455,266 @@ fun ProfileQuestionSheet(
                 }
             }
 
-            Button(
-                onClick = {
-                    val cleanedProfile = answers.entries
-                        .mapNotNull { (k, v) -> v.trim().takeIf { it.isNotEmpty() }?.let { k to it } }
-                        .toMap()
-                    val cleanedRequests = requestAnswers.entries
-                        .mapNotNull { (k, v) -> v.trim().takeIf { it.isNotEmpty() }?.let { k to it } }
-                        .toMap()
-                    onGenerateDraft(
-                        cleanedProfile,
-                        complexState.analysis,
-                        cleanedRequests,
-                        wantDualDraft
+            // Tombol navigasi utama: Kembali & Lanjut
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                OutlinedButton(
+                    onClick = onBack,
+                    enabled = wizardState.canGoBack && !complexState.isCheckingConflicts,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("wizard_back_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
                     )
-                },
-                enabled = !complexState.isAnalyzing && !complexState.isCheckingConflicts,
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.wizard_back))
+                }
+                Button(
+                    onClick = {
+                        if (currentQuestion == null) onGenerateNow() else onNext()
+                    },
+                    enabled = !complexState.isCheckingConflicts,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .weight(1.3f)
+                        .heightIn(min = 48.dp)
+                        .testTag("wizard_next_button")
+                ) {
+                    Text(
+                        text = if (currentQuestion == null) {
+                            stringResource(R.string.profile_generate_draft)
+                        } else {
+                            stringResource(R.string.wizard_next)
+                        }
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Icon(
+                        imageVector = if (currentQuestion == null) {
+                            Icons.Filled.AutoAwesome
+                        } else {
+                            Icons.AutoMirrored.Filled.ArrowForward
+                        },
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Tombol sekunder: Lewati, Langsung buat, Batal
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (currentQuestion != null) {
+                    TextButton(
+                        onClick = onSkip,
+                        enabled = !complexState.isCheckingConflicts,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .testTag("wizard_skip_button")
+                    ) {
+                        Text(stringResource(R.string.profile_question_skip))
+                    }
+                }
+                TextButton(
+                    onClick = onGenerateNow,
+                    enabled = !complexState.isCheckingConflicts,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wizard_generate_now_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.wizard_generate_now),
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                }
+                TextButton(
+                    onClick = onCancel,
+                    modifier = Modifier
+                        .heightIn(min = 48.dp)
+                        .testTag("wizard_cancel_button")
+                ) {
+                    Text(
+                        text = stringResource(R.string.wizard_cancel),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+
+            // Opsi dua draf untuk kasus sensitif (tetap berfungsi di wizard)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = stringResource(R.string.profile_dual_draft_toggle),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.weight(1f)
+                )
+                Switch(
+                    checked = wizardState.wantDualDraft,
+                    onCheckedChange = onToggleDualDraft,
+                    modifier = Modifier.testTag("profile_dual_draft_switch")
+                )
+            }
+
+            // Fitur pemecahan pesan rumit tetap tersedia secara ringkas tanpa mengganggu wizard
+            Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp)
-                    .testTag("profile_generate_draft_button"),
-                shape = RoundedCornerShape(12.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .clickable(onClick = onToggleComplexSection)
+                    .padding(horizontal = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
             ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AccountTree,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.profile_complex_breakdown_button),
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 Icon(
-                    imageVector = Icons.Filled.AutoAwesome,
+                    imageVector = if (wizardState.showComplexSection) {
+                        Icons.Filled.ExpandLess
+                    } else {
+                        Icons.Filled.ExpandMore
+                    },
                     contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (wizardState.showComplexSection) {
+                if (complexState.isAnalyzing) {
+                    Row(
+                        modifier = Modifier.padding(vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp
+                        )
+                        Text(
+                            text = stringResource(R.string.profile_complex_analyzing),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                } else {
+                    val analysis = complexState.analysis
+                    if (analysis == null) {
+                        OutlinedButton(
+                            onClick = onAnalyzeComplexity,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("profile_analyze_complex_button")
+                        ) {
+                            Text(stringResource(R.string.profile_complex_breakdown_button))
+                        }
+                        complexState.errorMessage?.let { err ->
+                            Text(
+                                text = err,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    } else {
+                        ComplexBreakdownSection(
+                            analysis = analysis,
+                            requestAnswers = wizardState.requestAnswers,
+                            onRequestAnswerChange = onRequestAnswerChange
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun WizardOptionCard(
+    label: String,
+    isSelected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 50.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(14.dp),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f)
+        },
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.bodyLarge.copy(
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                modifier = Modifier.weight(1f)
+            )
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(18.dp)
                 )
-                Spacer(Modifier.width(8.dp))
-                Text(stringResource(R.string.profile_generate_draft))
             }
         }
     }
@@ -531,7 +723,8 @@ fun ProfileQuestionSheet(
 @Composable
 private fun ComplexBreakdownSection(
     analysis: ComplexMessageAnalysis,
-    requestAnswers: MutableMap<Int, String>
+    requestAnswers: Map<Int, String>,
+    onRequestAnswerChange: (Int, String) -> Unit
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         if (analysis.constraints.isNotEmpty()) {
@@ -631,7 +824,7 @@ private fun ComplexBreakdownSection(
                                 modifier = Modifier.weight(1f)
                             )
                             TextButton(
-                                onClick = { requestAnswers[req.id] = "" },
+                                onClick = { onRequestAnswerChange(req.id, "") },
                                 modifier = Modifier.heightIn(min = 48.dp)
                             ) {
                                 Text(stringResource(R.string.profile_question_skip))
@@ -639,7 +832,7 @@ private fun ComplexBreakdownSection(
                         }
                         OutlinedTextField(
                             value = requestAnswers[req.id].orEmpty(),
-                            onValueChange = { requestAnswers[req.id] = it },
+                            onValueChange = { onRequestAnswerChange(req.id, it) },
                             placeholder = { Text(stringResource(R.string.profile_question_input_hint)) },
                             maxLines = 3,
                             shape = RoundedCornerShape(12.dp),

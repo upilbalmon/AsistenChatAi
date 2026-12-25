@@ -86,6 +86,7 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
     val replyProfiles by viewModel.replyProfiles.collectAsStateWithLifecycle()
     val githubSyncState by viewModel.githubSyncState.collectAsStateWithLifecycle()
     val complexAnalysisState by viewModel.complexAnalysisState.collectAsStateWithLifecycle()
+    val wizardState by viewModel.wizardState.collectAsStateWithLifecycle()
     val activeContactProfileSelection by viewModel.activeContactProfileSelection.collectAsStateWithLifecycle()
     val activeAutoProfileMatch by viewModel.activeAutoProfileMatch.collectAsStateWithLifecycle()
     val isAccessGranted by viewModel.isNotificationAccessGranted.collectAsStateWithLifecycle()
@@ -203,7 +204,19 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                     selectedProfileValue = activeContactProfileSelection,
                                     autoProfileMatch = activeAutoProfileMatch,
                                     complexAnalysisState = complexAnalysisState,
+                                    wizardState = wizardState,
                                     onSelectContactProfile = viewModel::setActiveContactProfileSelection,
+                                    onOpenProfileWizard = viewModel::openProfileWizard,
+                                    onWizardSelectOption = viewModel::wizardSelectOption,
+                                    onWizardDraftInputChange = viewModel::updateWizardDraftInput,
+                                    onWizardNext = viewModel::wizardNextStep,
+                                    onWizardBack = viewModel::wizardGoBack,
+                                    onWizardSkip = viewModel::wizardSkipStep,
+                                    onWizardGenerateNow = viewModel::wizardGenerateNow,
+                                    onWizardCancel = viewModel::dismissProfileWizard,
+                                    onWizardToggleDualDraft = viewModel::updateWizardDualDraft,
+                                    onWizardToggleComplexSection = viewModel::toggleWizardComplexSection,
+                                    onWizardRequestAnswerChange = viewModel::updateWizardRequestAnswer,
                                     onAnalyzeComplexity = viewModel::analyzeActiveChatComplexity,
                                     onCheckAnswerConflicts = viewModel::checkAnswerConflicts,
                                     onClearComplexAnalysis = viewModel::clearComplexAnalysis,
@@ -213,6 +226,7 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                         currentScreen = AppScreen.CHAT_LIST
                                     },
                                     onComposerTextChange = viewModel::updateComposerText,
+                                    onClearComposer = viewModel::clearComposerText,
                                     onRunAiAction = { action, profile, profileAnswers, complexAnalysis, requestAnswers, conflictSolutions, wantDualDraft ->
                                         viewModel.runAiAction(
                                             action = action,

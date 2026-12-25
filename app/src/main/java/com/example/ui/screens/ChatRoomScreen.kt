@@ -30,6 +30,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
 import androidx.compose.material.icons.filled.DoneAll
@@ -77,6 +78,8 @@ import com.example.model.ConstraintConflict
 import com.example.model.DeliveryStatus
 import com.example.model.ProfileMatchResult
 import com.example.model.ProfileQuestionAnalysis
+import com.example.model.ProfileWizardState
+import com.example.model.ProfileWizardSubmission
 import com.example.model.ReplyProfile
 import com.example.service.AiAssistantService
 import com.example.ui.components.AppSourceBadge
@@ -110,7 +113,19 @@ fun ChatRoomScreen(
     selectedProfileValue: String,
     autoProfileMatch: ProfileMatchResult,
     complexAnalysisState: ComplexAnalysisUiState,
+    wizardState: ProfileWizardState,
     onSelectContactProfile: (String) -> Unit,
+    onOpenProfileWizard: (ReplyProfile, AiWritingAction, ProfileQuestionAnalysis, Boolean) -> Unit,
+    onWizardSelectOption: (String, (ProfileWizardSubmission) -> Unit) -> Unit,
+    onWizardDraftInputChange: (String) -> Unit,
+    onWizardNext: ((ProfileWizardSubmission) -> Unit) -> Unit,
+    onWizardBack: () -> Unit,
+    onWizardSkip: ((ProfileWizardSubmission) -> Unit) -> Unit,
+    onWizardGenerateNow: ((ProfileWizardSubmission) -> Unit) -> Unit,
+    onWizardCancel: () -> Unit,
+    onWizardToggleDualDraft: (Boolean) -> Unit,
+    onWizardToggleComplexSection: () -> Unit,
+    onWizardRequestAnswerChange: (Int, String) -> Unit,
     onAnalyzeComplexity: (ReplyProfile?) -> Unit,
     onCheckAnswerConflicts: (
         ReplyProfile?,
@@ -122,6 +137,7 @@ fun ChatRoomScreen(
     onSelectDualDraftVariant: (String) -> Unit,
     onBack: () -> Unit,
     onComposerTextChange: (String) -> Unit,
+    onClearComposer: () -> Unit,
     onRunAiAction: (
         action: AiWritingAction,
         profile: ReplyProfile?,
@@ -144,7 +160,6 @@ fun ChatRoomScreen(
     var showAiSheet by remember { mutableStateOf(false) }
     var showProfileSelectorSheet by remember { mutableStateOf(false) }
     var pendingDisambiguationMode by remember { mutableStateOf<String?>(null) }
-    var pendingQuestionFlow by remember { mutableStateOf<Pair<ReplyProfile, ProfileQuestionAnalysis>?>(null) }
     var pendingActionAfterProfile by remember { mutableStateOf<AiWritingAction?>(null) }
     var pendingConflictData by remember {
         mutableStateOf<PendingDraftPayload?>(null)
@@ -203,12 +218,60 @@ fun ChatRoomScreen(
         if (shouldOpenSheet) {
             onClearComplexAnalysis()
             pendingActionAfterProfile = action
-            pendingQuestionFlow = profile to analysis
+            onOpenProfileWizard(profile, action, analysis, looksComplex)
             if (looksComplex) {
                 onAnalyzeComplexity(profile)
             }
         } else {
             runSimpleAi(action, profile)
+        }
+    }
+
+    fun handleWizardSubmission(submission: ProfileWizardSubmission) {
+        val complexAnalysis = submission.complexAnalysis ?: complexAnalysisState.analysis
+        if (complexAnalysis != null &&
+            complexAnalysis.constraints.isNotEmpty() &&
+            submission.requestAnswers.values.any { it.isNotBlank() }
+        ) {
+            onCheckAnswerConflicts(
+                submission.profile,
+                complexAnalysis,
+                submission.requestAnswers
+            ) { conflicts ->
+                if (conflicts.isNotEmpty()) {
+                    pendingConflictData = PendingDraftPayload(
+                        action = submission.action,
+                        profile = submission.profile,
+                        profileAnswers = submission.profileAnswers,
+                        complexAnalysis = complexAnalysis,
+                        requestAnswers = submission.requestAnswers,
+                        conflicts = conflicts,
+                        wantDualDraft = submission.wantDualDraft
+                    )
+                } else {
+                    pendingActionAfterProfile = null
+                    onRunAiAction(
+                        submission.action,
+                        submission.profile,
+                        submission.profileAnswers,
+                        complexAnalysis,
+                        submission.requestAnswers,
+                        emptyMap(),
+                        submission.wantDualDraft
+                    )
+                }
+            }
+        } else {
+            pendingActionAfterProfile = null
+            onRunAiAction(
+                submission.action,
+                submission.profile,
+                submission.profileAnswers,
+                complexAnalysis,
+                submission.requestAnswers,
+                emptyMap(),
+                submission.wantDualDraft
+            )
         }
     }
 
@@ -325,65 +388,26 @@ fun ChatRoomScreen(
         )
     }
 
-    val questionFlow = pendingQuestionFlow
-    if (questionFlow != null) {
-        val (profile, analysis) = questionFlow
-        val actionToRun = pendingActionAfterProfile ?: AiWritingAction.GenerateReply
+    if (wizardState.isOpen && wizardState.profile != null) {
+        val activeWizardProfile = wizardState.profile
         ProfileQuestionSheet(
-            profile = profile,
-            unansweredQuestions = analysis.unanswered,
-            skippedAlreadyAnswered = analysis.skippedAlreadyAnswered,
+            wizardState = wizardState,
             complexState = complexAnalysisState,
-            onAnalyzeComplexity = { onAnalyzeComplexity(profile) },
-            onGenerateDraft = { profileAnswers, complexAnalysis, requestAnswers, wantDualDraft ->
-                if (complexAnalysis != null &&
-                    complexAnalysis.constraints.isNotEmpty() &&
-                    requestAnswers.values.any { it.isNotBlank() }
-                ) {
-                    onCheckAnswerConflicts(profile, complexAnalysis, requestAnswers) { conflicts ->
-                        pendingQuestionFlow = null
-                        if (conflicts.isNotEmpty()) {
-                            pendingConflictData = PendingDraftPayload(
-                                action = actionToRun,
-                                profile = profile,
-                                profileAnswers = profileAnswers,
-                                complexAnalysis = complexAnalysis,
-                                requestAnswers = requestAnswers,
-                                conflicts = conflicts,
-                                wantDualDraft = wantDualDraft
-                            )
-                        } else {
-                            pendingActionAfterProfile = null
-                            onRunAiAction(
-                                actionToRun,
-                                profile,
-                                profileAnswers,
-                                complexAnalysis,
-                                requestAnswers,
-                                emptyMap(),
-                                wantDualDraft
-                            )
-                        }
-                    }
-                } else {
-                    pendingQuestionFlow = null
-                    pendingActionAfterProfile = null
-                    onRunAiAction(
-                        actionToRun,
-                        profile,
-                        profileAnswers,
-                        complexAnalysis,
-                        requestAnswers,
-                        emptyMap(),
-                        wantDualDraft
-                    )
-                }
-            },
-            onDismiss = {
-                pendingQuestionFlow = null
+            onSelectOption = { option -> onWizardSelectOption(option) { sub -> handleWizardSubmission(sub) } },
+            onDraftInputChange = onWizardDraftInputChange,
+            onNext = { onWizardNext { sub -> handleWizardSubmission(sub) } },
+            onBack = onWizardBack,
+            onSkip = { onWizardSkip { sub -> handleWizardSubmission(sub) } },
+            onGenerateNow = { onWizardGenerateNow { sub -> handleWizardSubmission(sub) } },
+            onCancel = {
                 pendingActionAfterProfile = null
+                onWizardCancel()
                 onClearComplexAnalysis()
-            }
+            },
+            onToggleDualDraft = onWizardToggleDualDraft,
+            onToggleComplexSection = onWizardToggleComplexSection,
+            onAnalyzeComplexity = { onAnalyzeComplexity(activeWizardProfile) },
+            onRequestAnswerChange = onWizardRequestAnswerChange
         )
     }
 
@@ -787,6 +811,114 @@ fun ChatRoomScreen(
             }
         }
 
+        // Failed-send notice banner (keeps composer text intact until explicitly cleared)
+        AnimatedVisibility(visible = composerState.sendFailedMessage != null) {
+            val recipientName = composerState.sendFailedRecipientName ?: thread.senderName
+            val draftToOpen = composerState.text.ifBlank { composerState.sendFailedText.orEmpty() }
+            Surface(
+                color = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.72f),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.35f)),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("room_send_failed_banner")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.ErrorOutline,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = composerState.sendFailedMessage
+                                    ?: stringResource(R.string.room_send_failed_status),
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = stringResource(R.string.room_send_failed_recipient, recipientName),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.error,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .heightIn(min = 48.dp)
+                                .clickable { onCopyAndOpenWhatsApp(draftToOpen) }
+                                .testTag("room_failed_open_wa_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.OpenInNew,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onError,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.room_send_failed_open_wa),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onError
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .heightIn(min = 48.dp)
+                                .clickable(onClick = onClearComposer)
+                                .testTag("room_composer_clear_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Text(
+                                    text = stringResource(R.string.room_composer_clear),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         // Composer Bar (Input, AI Button, Separate Send Button)
         Surface(
             color = MaterialTheme.colorScheme.surface,
@@ -837,6 +969,23 @@ fun ChatRoomScreen(
                                 text = stringResource(R.string.room_composer_hint),
                                 style = MaterialTheme.typography.bodyMedium
                             )
+                        },
+                        trailingIcon = if (composerState.text.isNotEmpty()) {
+                            {
+                                IconButton(
+                                    onClick = onClearComposer,
+                                    modifier = Modifier.testTag("room_composer_clear_icon")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.cd_clear_composer),
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        } else {
+                            null
                         },
                         maxLines = 5,
                         shape = RoundedCornerShape(24.dp),

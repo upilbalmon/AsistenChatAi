@@ -252,6 +252,8 @@ object ReplyProfileParser {
  * yang sudah terjawab di riwayat chat (maksimal 10 pesan terakhir).
  */
 object ReplyProfileMatcher {
+    const val MAX_WIZARD_STEPS = 5
+
     private val NON_WORD_REGEX = Regex("[^a-z0-9]+")
     private val STOPWORDS = setOf(
         "yang", "dari", "atau", "dengan", "untuk", "apakah", "bagaimana", "kapan",
@@ -259,6 +261,22 @@ object ReplyProfileMatcher {
         "ini", "itu", "akan", "juga", "tidak", "lagi", "kalau", "jika", "saat",
         "mau", "nya", "di", "ke", "dan", "jadi", "masih", "punya", "utamanya"
     )
+    private val GENERIC_OPTIONS = setOf(
+        "ya", "tidak", "ok", "oke", "bisa", "belum", "aman", "tidak ada", "perlu", "lanjut", "sudah"
+    )
+    private val RISK_TOPIC_KEYWORDS = listOf("risiko", "resiko", "bahaya", "dampak")
+    private val RISK_DISCUSSION_TERMS = listOf(
+        "risiko", "resiko", "berisiko", "data hilang", "data bisa hilang", "hilang data",
+        "garansi hangus", "efek samping", "tanpa risiko", "tidak ada risiko", "kemungkinan rusak",
+        "data terhapus", "layar retak", "mati total"
+    )
+    private val CONFIRMATION_TOPIC_KEYWORDS = listOf("konfirmasi", "persetujuan", "setuju", "izin lanjut")
+    private val CONFIRMATION_DISCUSSION_TERMS = listOf(
+        "konfirmasi", "persetujuan", "setuju", "minta konfirmasi", "tunggu konfirmasi",
+        "konfirmasi dulu", "boleh lanjut", "silakan lanjut", "lanjutkan", "acc",
+        "jangan dikerjakan dulu", "izin kerjakan", "langsung kerjakan"
+    )
+    private val STATUS_TOPIC_KEYWORDS = listOf("status", "progres", "progress", "keadaan", "kondisi")
 
     fun matchAutomatically(
         enabledProfiles: List<ReplyProfile>,
@@ -301,10 +319,12 @@ object ReplyProfileMatcher {
         val outgoingText = window.filter { it.isOutgoing }.joinToString(" ") { it.text }.lowercase()
         val allText = window.joinToString(" ") { it.text }.lowercase()
 
+        // Ikuti urutan "# Pertanyaan" di file profil, maksimal 5 langkah wizard
+        val orderedLimited = profile.questions.take(MAX_WIZARD_STEPS)
         val unanswered = mutableListOf<ProfileQuestion>()
         val skipped = mutableListOf<ProfileQuestion>()
 
-        for (question in profile.questions) {
+        for (question in orderedLimited) {
             if (isQuestionAnsweredInChat(question, outgoingText, allText)) {
                 skipped.add(question)
             } else {
@@ -314,6 +334,32 @@ object ReplyProfileMatcher {
         return ProfileQuestionAnalysis(unanswered = unanswered, skippedAlreadyAnswered = skipped)
     }
 
+    fun isRiskQuestion(questionText: String): Boolean {
+        val lower = questionText.lowercase()
+        return RISK_TOPIC_KEYWORDS.any { containsTrigger(lower, it) }
+    }
+
+    fun isConfirmationQuestion(questionText: String): Boolean {
+        val lower = questionText.lowercase()
+        return CONFIRMATION_TOPIC_KEYWORDS.any { containsTrigger(lower, it) }
+    }
+
+    fun isStatusQuestion(question: ProfileQuestion): Boolean {
+        val lower = question.text.lowercase()
+        return STATUS_TOPIC_KEYWORDS.any { containsTrigger(lower, it) } || question.number == 1
+    }
+
+    fun isUncheckedStatusAnswer(question: ProfileQuestion, answer: String): Boolean {
+        val clean = answer.trim().lowercase()
+        if (clean.isEmpty()) return false
+        if (!isStatusQuestion(question)) return false
+        return clean == "belum dicek" ||
+            clean.startsWith("belum dicek ") ||
+            clean.startsWith("belum dicek,") ||
+            clean.startsWith("belum dicek.") ||
+            clean.contains("belum dicek")
+    }
+
     private fun isQuestionAnsweredInChat(
         question: ProfileQuestion,
         outgoingText: String,
@@ -321,22 +367,41 @@ object ReplyProfileMatcher {
     ): Boolean {
         if (outgoingText.isBlank() && allText.isBlank()) return false
 
-        // 1. Cek apakah salah satu pilihan eksplisit sudah dijawab oleh pengguna (pesan keluar)
-        if (outgoingText.isNotBlank()) {
-            val optionHit = question.options.any { option ->
-                val cleanOpt = option.trim().lowercase()
-                cleanOpt.length >= 4 && containsTrigger(outgoingText, cleanOpt)
-            }
-            if (optionHit) return true
+        // Risiko hanya dilewati jika jelas sudah dibahas di pesan keluar
+        if (isRiskQuestion(question.text)) {
+            if (outgoingText.isBlank()) return false
+            return RISK_DISCUSSION_TERMS.any { term -> containsTrigger(outgoingText, term) }
         }
 
-        // 2. Cek apakah kata kunci topik pertanyaan sudah terjawab secara jelas pada pesan keluar
+        // Konfirmasi hanya dilewati jika jelas sudah dibahas di pesan keluar
+        if (isConfirmationQuestion(question.text)) {
+            if (outgoingText.isBlank()) return false
+            return CONFIRMATION_DISCUSSION_TERMS.any { term -> containsTrigger(outgoingText, term) }
+        }
+
         val keywords = question.text
             .lowercase()
             .split(NON_WORD_REGEX)
             .filter { it.length >= 4 && it !in STOPWORDS }
             .distinct()
 
+        // 1. Cek apakah salah satu pilihan eksplisit sudah dijawab oleh pengguna (pesan keluar)
+        if (outgoingText.isNotBlank()) {
+            val optionHit = question.options.any { option ->
+                val cleanOpt = option.trim().lowercase()
+                if (cleanOpt.length < 4 || !containsTrigger(outgoingText, cleanOpt)) {
+                    false
+                } else if (cleanOpt in GENERIC_OPTIONS) {
+                    // Opsi umum hanya dianggap menjawab jika topik pertanyaannya juga disebut
+                    keywords.any { containsTrigger(outgoingText, it) }
+                } else {
+                    true
+                }
+            }
+            if (optionHit) return true
+        }
+
+        // 2. Cek apakah kata kunci topik pertanyaan sudah terjawab secara jelas pada pesan keluar
         if (keywords.isEmpty() || outgoingText.isBlank()) return false
 
         val matchedCount = keywords.count { containsTrigger(outgoingText, it) }

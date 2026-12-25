@@ -65,7 +65,10 @@ data class ComposerState(
     val lastComplexAnalysis: com.example.model.ComplexMessageAnalysis? = null,
     val lastRequestAnswers: Map<Int, String> = emptyMap(),
     val lastConflictSolutions: Map<Int, String> = emptyMap(),
-    val lastRequestedDualDraft: Boolean = false
+    val lastRequestedDualDraft: Boolean = false,
+    val sendFailedMessage: String? = null,
+    val sendFailedRecipientName: String? = null,
+    val sendFailedText: String? = null
 )
 
 data class GitHubProfileSyncUiState(
@@ -218,6 +221,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _complexAnalysisState = MutableStateFlow(ComplexAnalysisUiState())
     val complexAnalysisState: StateFlow<ComplexAnalysisUiState> = _complexAnalysisState.asStateFlow()
 
+    private val _wizardState = MutableStateFlow(com.example.model.ProfileWizardState())
+    val wizardState: StateFlow<com.example.model.ProfileWizardState> = _wizardState.asStateFlow()
+
     private var primaryTestJob: Job? = null
     private var backupTestJob: Job? = null
 
@@ -240,6 +246,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeContactKey.value = contactKey
         _composerState.value = ComposerState()
         _complexAnalysisState.value = ComplexAnalysisUiState()
+        _wizardState.value = com.example.model.ProfileWizardState()
         viewModelScope.launch {
             chatRepo.markContactRead(contactKey)
         }
@@ -249,6 +256,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _activeContactKey.value = null
         _composerState.value = ComposerState()
         _complexAnalysisState.value = ComplexAnalysisUiState()
+        _wizardState.value = com.example.model.ProfileWizardState()
     }
 
     fun updateComposerText(newText: String) {
@@ -256,6 +264,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             text = newText,
             aiError = null
         )
+    }
+
+    fun clearComposerText() {
+        _composerState.value = ComposerState()
     }
 
     fun selectDualDraftVariant(variant: String) {
@@ -371,6 +383,103 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearComplexAnalysis() {
         _complexAnalysisState.value = ComplexAnalysisUiState()
+    }
+
+    // --- Wizard Pertanyaan Profil (tahan rotasi layar) ---
+
+    fun openProfileWizard(
+        profile: ReplyProfile,
+        action: AiWritingAction,
+        analysis: com.example.model.ProfileQuestionAnalysis,
+        showComplexInitially: Boolean = false
+    ) {
+        _wizardState.value = com.example.model.ProfileWizardState.openFor(
+            profile = profile,
+            action = action,
+            analysis = analysis,
+            showComplexInitially = showComplexInitially
+        )
+    }
+
+    fun updateWizardDraftInput(text: String) {
+        _wizardState.value = _wizardState.value.copy(draftInputText = text)
+    }
+
+    fun updateWizardRequestAnswer(requestId: Int, text: String) {
+        val current = _wizardState.value
+        val updated = current.requestAnswers.toMutableMap().apply {
+            if (text.isEmpty()) remove(requestId) else put(requestId, text)
+        }.toMap()
+        _wizardState.value = current.copy(requestAnswers = updated)
+    }
+
+    fun updateWizardDualDraft(enabled: Boolean) {
+        _wizardState.value = _wizardState.value.copy(wantDualDraft = enabled)
+    }
+
+    fun toggleWizardComplexSection() {
+        _wizardState.value = _wizardState.value.copy(
+            showComplexSection = !_wizardState.value.showComplexSection
+        )
+    }
+
+    fun wizardSelectOption(
+        option: String,
+        onSubmit: (com.example.model.ProfileWizardSubmission) -> Unit
+    ) {
+        when (val outcome = _wizardState.value.withSelectedOptionAndAdvance(option, _complexAnalysisState.value.analysis)) {
+            is com.example.model.WizardStepOutcome.Updated -> {
+                _wizardState.value = outcome.state
+            }
+            is com.example.model.WizardStepOutcome.Submit -> {
+                _wizardState.value = com.example.model.ProfileWizardState()
+                onSubmit(outcome.submission)
+            }
+        }
+    }
+
+    fun wizardNextStep(
+        onSubmit: (com.example.model.ProfileWizardSubmission) -> Unit
+    ) {
+        when (val outcome = _wizardState.value.withFreeInputAndAdvance(_complexAnalysisState.value.analysis)) {
+            is com.example.model.WizardStepOutcome.Updated -> {
+                _wizardState.value = outcome.state
+            }
+            is com.example.model.WizardStepOutcome.Submit -> {
+                _wizardState.value = com.example.model.ProfileWizardState()
+                onSubmit(outcome.submission)
+            }
+        }
+    }
+
+    fun wizardSkipStep(
+        onSubmit: (com.example.model.ProfileWizardSubmission) -> Unit
+    ) {
+        when (val outcome = _wizardState.value.withSkippedStep(_complexAnalysisState.value.analysis)) {
+            is com.example.model.WizardStepOutcome.Updated -> {
+                _wizardState.value = outcome.state
+            }
+            is com.example.model.WizardStepOutcome.Submit -> {
+                _wizardState.value = com.example.model.ProfileWizardState()
+                onSubmit(outcome.submission)
+            }
+        }
+    }
+
+    fun wizardGoBack() {
+        _wizardState.value = _wizardState.value.withGoBack()
+    }
+
+    fun wizardGenerateNow(
+        onSubmit: (com.example.model.ProfileWizardSubmission) -> Unit
+    ) {
+        val submission = _wizardState.value.withGenerateNow(_complexAnalysisState.value.analysis) ?: return
+        _wizardState.value = com.example.model.ProfileWizardState()
+        onSubmit(submission)
+    }
+
+    fun dismissProfileWizard() {
+        _wizardState.value = com.example.model.ProfileWizardState()
     }
 
     fun runAiAction(
@@ -512,33 +621,47 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (sent) {
             _composerState.value = ComposerState()
         } else {
-            // Gagal kirim atau aksi balas hilang: salin teks dan buka WhatsApp yang sesuai
+            // Gagal kirim atau aksi balas hilang: salin teks dulu, lalu buka WhatsApp dengan draf terisi
             WhatsAppLaunchHelper.copyToClipboard(context, textToSend)
             val phoneHint = replyActionStore.getPhoneNumber(thread.contactKey, thread.senderName)
-            val opened = WhatsAppLaunchHelper.openWhatsApp(context, thread.packageName, phoneHint)
+            val opened = WhatsAppLaunchHelper.openWhatsApp(context, thread.packageName, phoneHint, textToSend)
             val appName = ChatNotificationFilter.appLabelFor(thread.packageName)
+            _composerState.value = _composerState.value.copy(
+                isSending = false,
+                sendFailedMessage = "Belum terkirim, teks sudah disalin",
+                sendFailedRecipientName = thread.senderName,
+                sendFailedText = textToSend
+            )
             _toastMessage.value = if (opened) {
-                "Gagal kirim lewat notifikasi. Teks disalin & membuka $appName."
+                "Belum terkirim, teks sudah disalin. Membuka $appName untuk ${thread.senderName}."
             } else {
-                "Gagal kirim & aplikasi $appName tidak ditemukan. Teks sudah disalin."
+                "Belum terkirim, teks sudah disalin. Aplikasi $appName tidak ditemukan."
             }
-            _composerState.value = ComposerState()
         }
     }
 
     fun copyAndOpenWhatsApp(text: String, thread: ChatThread? = activeThread.value) {
         val target = thread ?: return
         val context = getApplication<Application>()
-        if (text.isNotBlank()) {
-            WhatsAppLaunchHelper.copyToClipboard(context, text)
+        val cleanText = text.trim()
+        if (cleanText.isNotEmpty()) {
+            WhatsAppLaunchHelper.copyToClipboard(context, cleanText)
         }
         val phoneHint = replyActionStore.getPhoneNumber(target.contactKey, target.senderName)
-        val opened = WhatsAppLaunchHelper.openWhatsApp(context, target.packageName, phoneHint)
+        val opened = WhatsAppLaunchHelper.openWhatsApp(context, target.packageName, phoneHint, cleanText)
         val appName = ChatNotificationFilter.appLabelFor(target.packageName)
         _toastMessage.value = if (opened) {
-            if (text.isNotBlank()) "Teks disalin & membuka $appName." else "Membuka $appName."
+            if (cleanText.isNotEmpty()) {
+                "Belum terkirim, teks sudah disalin. Membuka $appName untuk ${target.senderName}."
+            } else {
+                "Membuka $appName."
+            }
         } else {
-            "Aplikasi $appName tidak ditemukan."
+            if (cleanText.isNotEmpty()) {
+                "Belum terkirim, teks sudah disalin. Aplikasi $appName tidak ditemukan."
+            } else {
+                "Aplikasi $appName tidak ditemukan."
+            }
         }
     }
 

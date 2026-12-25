@@ -299,6 +299,15 @@ class AiAssistantService(
                 if (profileBlock.isNotEmpty()) {
                     appendLine(profileBlock)
                 }
+                if (activeProfile != null && action == AiWritingAction.GenerateReply) {
+                    appendLine()
+                    appendLine("SUSUNAN DRAF (gunakan hanya bagian yang informasinya tersedia):")
+                    appendLine("1. Status")
+                    appendLine("2. Hasil pengecekan")
+                    appendLine("3. Estimasi biaya dan waktu")
+                    appendLine("4. Risiko tindakan")
+                    appendLine("5. Konfirmasi")
+                }
                 if (wantDualDraft) {
                     appendLine()
                     appendLine("FORMAT DUA DRAF (KASUS SENSITIF):")
@@ -313,6 +322,8 @@ class AiAssistantService(
                 if (!wantDualDraft) {
                     appendLine("- Kembalikan HANYA teks pesan siap diedit oleh pengguna, tanpa tanda kutip pembuka/penutup, tanpa judul, dan tanpa penjelasan tambahan.")
                 }
+                appendLine("- Semua jawaban wizard yang diisi pengguna WAJIB tercantum akurat di dalam draf (terutama hasil pengecekan jika diisi).")
+                appendLine("- Bagian atau langkah yang dilewati/tidak diisi pengguna JANGAN disebut, JANGAN disinggung, dan JANGAN dikarang.")
                 appendLine("- JANGAN menambah fakta, angka, harga, jadwal, alasan, atau janji baru yang tidak ada di riwayat pesan, jawaban pengguna, atau teks pengguna.")
                 appendLine("- Gunakan HANYA informasi dari 10 pesan terakhir percakapan ini, jawaban pertanyaan profil/permintaan (jika ada), solusi konflik batasan (jika ada), dan teks pengguna.")
                 append("- Jika aksi bukan Terjemahkan, ikuti bahasa utama yang dipakai pengguna atau kontak.")
@@ -339,10 +350,26 @@ class AiAssistantService(
                 }
             }
 
-            val answersBlock = if (activeProfile != null) {
-                val answeredLines = activeProfile.questions.mapNotNull { q ->
-                    val ans = profileAnswers[q.number]?.trim().orEmpty()
-                    if (ans.isNotEmpty()) "- ${q.text}: $ans" else null
+            val answersBlock = if (profileAnswers.isNotEmpty()) {
+                val handledNumbers = mutableSetOf<Int>()
+                val answeredLines = mutableListOf<String>()
+                if (activeProfile != null) {
+                    for (q in activeProfile.questions) {
+                        val ans = profileAnswers[q.number]?.trim().orEmpty()
+                        if (ans.isNotEmpty()) {
+                            handledNumbers.add(q.number)
+                            answeredLines.add("- ${q.text}: $ans")
+                        }
+                    }
+                }
+                // Sertakan juga jawaban wizard lain jika kuncinya tidak ada di activeProfile.questions
+                profileAnswers.toSortedMap().forEach { (num, rawAns) ->
+                    if (num !in handledNumbers) {
+                        val ans = rawAns.trim()
+                        if (ans.isNotEmpty()) {
+                            answeredLines.add("- Langkah $num: $ans")
+                        }
+                    }
                 }
                 if (answeredLines.isNotEmpty()) answeredLines.joinToString("\n") else ""
             } else {
@@ -391,8 +418,9 @@ class AiAssistantService(
                     appendLine(contextBlock)
                     if (answersBlock.isNotEmpty()) {
                         appendLine()
-                        appendLine("Jawaban pengguna untuk pertanyaan profil (${activeProfile?.name}):")
+                        appendLine("Jawaban wizard pengguna (${activeProfile?.name ?: "Profil"}):")
                         appendLine(answersBlock)
+                        appendLine("Instruksi: sertakan seluruh jawaban di atas secara akurat sesuai urutan status, hasil pengecekan, estimasi biaya dan waktu, risiko tindakan, lalu konfirmasi. Bagian yang tidak ada di daftar ini jangan disebut dan jangan dikarang.")
                     }
                     if (breakdownBlock.isNotEmpty()) {
                         appendLine()

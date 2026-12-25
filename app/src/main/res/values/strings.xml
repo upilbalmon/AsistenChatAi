@@ -49,6 +49,11 @@
     <string name="room_ai_generating">Menyusun draf dengan AI…</string>
     <string name="room_send_failed_copied">Gagal kirim lewat notifikasi. Teks disalin &amp; membuka %1$s.</string>
     <string name="room_send_failed_no_wa">Gagal kirim &amp; aplikasi WhatsApp tidak ditemukan. Teks sudah disalin.</string>
+    <string name="room_send_failed_status">Belum terkirim, teks sudah disalin</string>
+    <string name="room_send_failed_recipient">Penerima: %1$s</string>
+    <string name="room_send_failed_open_wa">Buka WhatsApp</string>
+    <string name="room_composer_clear">Kosongkan</string>
+    <string name="cd_clear_composer">Kosongkan kolom ketik</string>
     <string name="room_ai_needs_input">Ketik pesan terlebih dulu di kolom ketik untuk memakai aksi ini.</string>
     <string name="room_ai_needs_incoming">Belum ada pesan masuk untuk dijadikan dasar balasan.</string>
     <string name="room_ai_needs_api_key">Atur API Key terlebih dulu di Pengaturan.</string>
@@ -177,4 +182,14 @@
     <string name="profile_github_clear_token">Hapus token</string>
     <string name="profile_badge_github">GitHub</string>
     <string name="profile_badge_dual">2 Draf</string>
+    <string name="wizard_step_format">%1$d dari %2$d</string>
+    <string name="wizard_next">Lanjut</string>
+    <string name="wizard_back">Kembali</string>
+    <string name="wizard_generate_now">Langsung buat</string>
+    <string name="wizard_cancel">Batal</string>
+    <string name="wizard_free_input_hint">Tulis jawaban sendiri…</string>
+    <string name="wizard_auto_skipped_note">%1$d langkah dilewati otomatis (sudah terjawab di chat)</string>
+    <string name="wizard_unchecked_hint">Memilih \"Belum dicek\" akan langsung membuat draf.</string>
+    <string name="wizard_ready_title">Siap membuat draf</string>
+    <string name="wizard_ready_desc">Semua pertanyaan profil sudah terjawab di chat. Tekan Langsung buat untuk menyusun draf.</string>
 </resources>

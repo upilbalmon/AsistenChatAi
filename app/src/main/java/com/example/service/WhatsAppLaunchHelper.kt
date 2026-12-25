@@ -59,32 +59,66 @@ object WhatsAppLaunchHelper {
         }.getOrDefault(false)
     }
 
+    fun buildSendTextIntent(packageName: String, text: String): Intent {
+        return Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, text.trim())
+            setPackage(packageName)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun buildLaunchAppIntent(packageName: String, packageManager: PackageManager): Intent? {
+        return packageManager.getLaunchIntentForPackage(packageName)?.apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    /**
+     * Daftar intent berurutan untuk membuka WhatsApp sesuai paket chat:
+     * - Ada nomor: wa.me dengan parameter text berisi draf.
+     * - Tanpa nomor + ada teks: ACTION_SEND (text/plain) ke paket WhatsApp agar tinggal memilih kontak;
+     *   fallback ke launcher WhatsApp biasa jika ACTION_SEND gagal dijalankan.
+     * - Tanpa nomor + tanpa teks: buka launcher WhatsApp biasa.
+     */
+    fun buildOpenIntentCandidates(
+        packageName: String,
+        phoneNumber: String?,
+        packageManager: PackageManager,
+        text: String = ""
+    ): List<Intent> {
+        val cleanText = text.trim()
+        val cleanDigits = normalizePhoneForWhatsApp(phoneNumber)
+        if (cleanDigits != null) {
+            val url = buildWaMeUrlString(cleanDigits, cleanText)
+            val uri = Uri.parse(url)
+            val viewIntent = if (packageManager.getLaunchIntentForPackage(packageName) != null) {
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    setPackage(packageName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            } else {
+                Intent(Intent.ACTION_VIEW, uri).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
+            return listOf(viewIntent)
+        }
+        val candidates = mutableListOf<Intent>()
+        if (cleanText.isNotEmpty()) {
+            candidates.add(buildSendTextIntent(packageName, cleanText))
+        }
+        buildLaunchAppIntent(packageName, packageManager)?.let { candidates.add(it) }
+        return candidates
+    }
+
     fun buildOpenIntent(
         packageName: String,
         phoneNumber: String?,
         packageManager: PackageManager,
         text: String = ""
     ): Intent? {
-        val cleanDigits = normalizePhoneForWhatsApp(phoneNumber)
-        if (cleanDigits != null) {
-            val url = buildWaMeUrlString(cleanDigits, text)
-            val uri = Uri.parse(url)
-            if (packageManager.getLaunchIntentForPackage(packageName) != null) {
-                return Intent(Intent.ACTION_VIEW, uri).apply {
-                    setPackage(packageName)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-            }
-            return Intent(Intent.ACTION_VIEW, uri).apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
-        if (text.isBlank()) {
-            return packageManager.getLaunchIntentForPackage(packageName)?.apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-        }
-        return null
+        return buildOpenIntentCandidates(packageName, phoneNumber, packageManager, text).firstOrNull()
     }
 
     fun openWhatsApp(
@@ -93,10 +127,14 @@ object WhatsAppLaunchHelper {
         phoneNumber: String?,
         text: String = ""
     ): Boolean {
-        val intent = buildOpenIntent(packageName, phoneNumber, context.packageManager, text) ?: return false
-        return runCatching {
-            context.startActivity(intent)
-            true
-        }.getOrDefault(false)
+        val candidates = buildOpenIntentCandidates(packageName, phoneNumber, context.packageManager, text)
+        for (intent in candidates) {
+            val launched = runCatching {
+                context.startActivity(intent)
+                true
+            }.getOrDefault(false)
+            if (launched) return true
+        }
+        return false
     }
 }

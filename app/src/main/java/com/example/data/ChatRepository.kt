@@ -4,6 +4,8 @@ import com.example.model.DeliveryStatus
 import com.example.service.ChatNotificationFilter
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.util.concurrent.atomic.AtomicLong
 
 data class ChatThread(
@@ -25,6 +27,7 @@ class ChatRepository(
     private val clock: () -> Long = { System.currentTimeMillis() }
 ) {
     private val lastPruneMs = AtomicLong(0L)
+    private val failedWriteMutex = Mutex()
 
     val allMessages: Flow<List<ChatMessageEntity>> = dao.getAllMessages()
 
@@ -112,6 +115,38 @@ class ChatRepository(
 
         val contactKey = contactKeyOverride?.takeIf { it.isNotBlank() }
             ?: buildContactKey(packageName, cleanSender, contactIdentity)
+        if (status == DeliveryStatus.FAILED) {
+            return failedWriteMutex.withLock {
+                val latest = dao.getRecentMessagesForContact(contactKey, 1).firstOrNull()
+                val normalizedNew = normalizeForDedupe(cleanText)
+                if (latest != null &&
+                    latest.isOutgoing &&
+                    latest.deliveryStatus == DeliveryStatus.FAILED.name &&
+                    normalizeForDedupe(latest.text) == normalizedNew
+                ) {
+                    return@withLock -1L
+                }
+                val dedupeKey = buildDedupeKey(
+                    isOutgoing = true,
+                    text = cleanText,
+                    sourceTimestampMs = timestamp,
+                    fallbackTimestampMs = timestamp
+                )
+                dao.insertIgnore(
+                    ChatMessageEntity(
+                        contactKey = contactKey,
+                        packageName = packageName,
+                        senderName = cleanSender,
+                        text = cleanText.take(MAX_MESSAGE_CHARS),
+                        isOutgoing = true,
+                        isRead = true,
+                        deliveryStatus = status.name,
+                        timestamp = timestamp,
+                        dedupeKey = dedupeKey
+                    )
+                )
+            }
+        }
         val dedupeKey = buildDedupeKey(
             isOutgoing = true,
             text = cleanText,
@@ -210,6 +245,9 @@ class ChatRepository(
             return "$packageName|$normalizedName"
         }
 
+        private fun normalizeForDedupe(text: String): String =
+            text.lowercase().replace(Regex("\\s+"), " ").trim().take(240)
+
         fun buildDedupeKey(
             isOutgoing: Boolean,
             text: String,
@@ -217,7 +255,7 @@ class ChatRepository(
             fallbackTimestampMs: Long
         ): String {
             val direction = if (isOutgoing) "OUT" else "IN"
-            val normalizedText = text.lowercase().replace(Regex("\\s+"), " ").trim().take(240)
+            val normalizedText = normalizeForDedupe(text)
             val timePart = when {
                 isOutgoing -> "o$fallbackTimestampMs"
                 sourceTimestampMs > 0L -> "ts$sourceTimestampMs"
