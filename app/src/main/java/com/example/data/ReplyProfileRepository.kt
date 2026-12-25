@@ -1,0 +1,313 @@
+package com.example.data
+
+import android.content.Context
+import android.content.Intent
+import android.content.SharedPreferences
+import com.example.model.ReplyProfile
+import com.example.model.ReplyProfileParseResult
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import java.io.File
+
+/**
+ * Repositori lokal profil balasan (.md):
+ * - Menyalin profil bawaan dari assets/profil (kerja.md, obrolan-santai.md) saat pertama dijalankan.
+ * - Menyimpan setiap profil sebagai file .md di penyimpanan internal privat aplikasi (filesDir/profil).
+ * - Menyimpan status aktif/nonaktif dan pilihan profil per kontak di SharedPreferences.
+ * - Tidak dapat mengubah API key atau mengirim pesan otomatis.
+ */
+class ReplyProfileRepository(
+    private val context: Context,
+    private val profilesDir: File = File(context.filesDir, PROFILES_DIR_NAME),
+    prefsName: String = PREFS_NAME
+) {
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences(prefsName, Context.MODE_PRIVATE)
+
+    private val _profiles = MutableStateFlow<List<ReplyProfile>>(emptyList())
+    val profiles: StateFlow<List<ReplyProfile>> = _profiles.asStateFlow()
+
+    private val _contactSelections = MutableStateFlow<Map<String, String>>(emptyMap())
+    val contactSelections: StateFlow<Map<String, String>> = _contactSelections.asStateFlow()
+
+    init {
+        ensureDirectory()
+        seedBuiltInProfilesIfNeeded()
+        _contactSelections.value = loadContactSelections()
+        reloadProfiles()
+    }
+
+    private fun ensureDirectory() {
+        if (!profilesDir.exists()) {
+            profilesDir.mkdirs()
+        }
+    }
+
+    private fun seedBuiltInProfilesIfNeeded() {
+        if (prefs.getBoolean(KEY_BUILT_IN_SEEDED, false)) return
+        val builtInNames = BUILT_IN_FILES
+        val seededSet = HashSet(prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty())
+        builtInNames.forEach { fileName ->
+            runCatching {
+                val raw = context.assets.open("profil/$fileName").bufferedReader(Charsets.UTF_8).use {
+                    it.readText()
+                }
+                val parsed = ReplyProfileParser.parse(raw)
+                if (parsed is ReplyProfileParseResult.Success) {
+                    val target = File(profilesDir, fileName)
+                    if (!target.exists()) {
+                        target.writeText(parsed.profile.rawMarkdown, Charsets.UTF_8)
+                    }
+                    seededSet.add(fileName.removeSuffix(".md"))
+                }
+            }
+        }
+        prefs.edit()
+            .putBoolean(KEY_BUILT_IN_SEEDED, true)
+            .putStringSet(KEY_BUILT_IN_IDS, seededSet)
+            .apply()
+    }
+
+    fun reloadProfiles() {
+        ensureDirectory()
+        val disabledIds = prefs.getStringSet(KEY_DISABLED_IDS, emptySet()).orEmpty()
+        val builtInIds = prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty()
+
+        val loaded = profilesDir.listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".md", ignoreCase = true) }
+            ?.sortedBy { it.name.lowercase() }
+            ?.mapNotNull { file ->
+                val raw = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@mapNotNull null
+                val result = ReplyProfileParser.parse(raw)
+                if (result !is ReplyProfileParseResult.Success) return@mapNotNull null
+                val id = file.name.removeSuffix(".md")
+                val parsed = result.profile
+                ReplyProfile(
+                    id = id,
+                    fileName = file.name,
+                    name = parsed.name,
+                    triggers = parsed.triggers,
+                    styleText = parsed.styleText,
+                    questions = parsed.questions,
+                    rulesText = parsed.rulesText,
+                    rawMarkdown = parsed.rawMarkdown,
+                    isBuiltIn = id in builtInIds,
+                    isEnabled = id !in disabledIds
+                )
+            }
+            .orEmpty()
+            .sortedWith(compareByDescending<ReplyProfile> { it.isBuiltIn }.thenBy { it.name.lowercase() })
+
+        _profiles.value = loaded
+    }
+
+    fun importProfile(rawMarkdown: String, suggestedFileName: String? = null): Result<ReplyProfile> {
+        if (!suggestedFileName.isNullOrBlank() &&
+            !suggestedFileName.trim().lowercase().endsWith(".md") &&
+            !suggestedFileName.trim().lowercase().endsWith(".markdown")
+        ) {
+            return Result.failure(
+                IllegalArgumentException("Hanya file berformat .md yang dapat diimpor.")
+            )
+        }
+
+        val parsedResult = ReplyProfileParser.parse(rawMarkdown)
+        if (parsedResult is ReplyProfileParseResult.Error) {
+            return Result.failure(IllegalArgumentException(parsedResult.message))
+        }
+        val parsed = (parsedResult as ReplyProfileParseResult.Success).profile
+
+        ensureDirectory()
+        val baseSlug = ReplyProfileParser.slugify(
+            suggestedFileName?.takeIf { it.isNotBlank() } ?: parsed.name
+        )
+        var candidateId = baseSlug
+        var suffix = 2
+        while (File(profilesDir, "$candidateId.md").exists()) {
+            candidateId = "$baseSlug-$suffix"
+            suffix++
+        }
+
+        val fileName = "$candidateId.md"
+        val targetFile = File(profilesDir, fileName)
+        runCatching {
+            targetFile.writeText(parsed.rawMarkdown, Charsets.UTF_8)
+        }.onFailure { err ->
+            return Result.failure(
+                IllegalStateException("Gagal menyimpan file profil: ${err.message ?: "error"}.")
+            )
+        }
+
+        // Pastikan profil impor baru langsung aktif dan siap dipakai
+        val disabled = HashSet(prefs.getStringSet(KEY_DISABLED_IDS, emptySet()).orEmpty())
+        if (disabled.remove(candidateId)) {
+            prefs.edit().putStringSet(KEY_DISABLED_IDS, disabled).apply()
+        }
+
+        reloadProfiles()
+        val saved = _profiles.value.firstOrNull { it.id == candidateId }
+            ?: ReplyProfile(
+                id = candidateId,
+                fileName = fileName,
+                name = parsed.name,
+                triggers = parsed.triggers,
+                styleText = parsed.styleText,
+                questions = parsed.questions,
+                rulesText = parsed.rulesText,
+                rawMarkdown = parsed.rawMarkdown,
+                isBuiltIn = false,
+                isEnabled = true
+            )
+        return Result.success(saved)
+    }
+
+    fun updateProfile(profileId: String, newMarkdown: String): Result<ReplyProfile> {
+        val safeId = ReplyProfileParser.slugify(profileId)
+        val existingFile = File(profilesDir, "${profileId.removeSuffix(".md")}.md")
+        if (!existingFile.exists() || existingFile.parentFile?.canonicalPath != profilesDir.canonicalPath) {
+            return Result.failure(IllegalArgumentException("Profil '$safeId' tidak ditemukan."))
+        }
+
+        val parsedResult = ReplyProfileParser.parse(newMarkdown)
+        if (parsedResult is ReplyProfileParseResult.Error) {
+            return Result.failure(IllegalArgumentException(parsedResult.message))
+        }
+        val parsed = (parsedResult as ReplyProfileParseResult.Success).profile
+
+        runCatching {
+            existingFile.writeText(parsed.rawMarkdown, Charsets.UTF_8)
+        }.onFailure { err ->
+            return Result.failure(
+                IllegalStateException("Gagal memperbarui profil: ${err.message ?: "error"}.")
+            )
+        }
+
+        reloadProfiles()
+        val updated = _profiles.value.firstOrNull { it.id == profileId }
+            ?: return Result.failure(IllegalStateException("Gagal memuat ulang profil setelah disimpan."))
+        return Result.success(updated)
+    }
+
+    fun setProfileEnabled(profileId: String, enabled: Boolean) {
+        val disabled = HashSet(prefs.getStringSet(KEY_DISABLED_IDS, emptySet()).orEmpty())
+        if (enabled) {
+            disabled.remove(profileId)
+        } else {
+            disabled.add(profileId)
+        }
+        prefs.edit().putStringSet(KEY_DISABLED_IDS, disabled).apply()
+        reloadProfiles()
+    }
+
+    fun deleteProfile(profileId: String): Boolean {
+        val targetFile = File(profilesDir, "${profileId.removeSuffix(".md")}.md")
+        val insideDir = runCatching {
+            targetFile.canonicalFile.parentFile?.canonicalPath == profilesDir.canonicalPath
+        }.getOrDefault(false)
+        if (!insideDir || !targetFile.exists()) return false
+
+        val deleted = targetFile.delete()
+        if (deleted) {
+            val disabled = HashSet(prefs.getStringSet(KEY_DISABLED_IDS, emptySet()).orEmpty())
+            disabled.remove(profileId)
+            val builtIn = HashSet(prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty())
+            builtIn.remove(profileId)
+            prefs.edit()
+                .putStringSet(KEY_DISABLED_IDS, disabled)
+                .putStringSet(KEY_BUILT_IN_IDS, builtIn)
+                .apply()
+
+            // Kembalikan kontak yang memakai profil terhapus ke mode Otomatis
+            val updatedSelections = _contactSelections.value.toMutableMap()
+            var changed = false
+            updatedSelections.entries.forEach { entry ->
+                if (entry.value == profileId) {
+                    entry.setValue(PROFILE_AUTO)
+                    changed = true
+                }
+            }
+            if (changed) {
+                saveContactSelections(updatedSelections)
+            }
+            reloadProfiles()
+        }
+        return deleted
+    }
+
+    fun getContactProfileSelection(contactKey: String): String {
+        return _contactSelections.value[contactKey] ?: PROFILE_AUTO
+    }
+
+    fun setContactProfileSelection(contactKey: String, selection: String) {
+        if (contactKey.isBlank()) return
+        val updated = _contactSelections.value.toMutableMap()
+        if (selection == PROFILE_AUTO) {
+            updated.remove(contactKey)
+        } else {
+            updated[contactKey] = selection
+        }
+        saveContactSelections(updated)
+    }
+
+    fun removeContactSelection(contactKey: String) {
+        if (contactKey !in _contactSelections.value) return
+        val updated = _contactSelections.value.toMutableMap()
+        updated.remove(contactKey)
+        saveContactSelections(updated)
+    }
+
+    fun clearAllContactSelections() {
+        saveContactSelections(emptyMap())
+    }
+
+    fun buildShareIntent(profile: ReplyProfile): Intent {
+        val sendIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/markdown"
+            putExtra(Intent.EXTRA_SUBJECT, profile.fileName)
+            putExtra(Intent.EXTRA_TITLE, profile.fileName)
+            putExtra(Intent.EXTRA_TEXT, profile.rawMarkdown)
+        }
+        return Intent.createChooser(sendIntent, "Bagikan ${profile.fileName}").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    private fun loadContactSelections(): Map<String, String> {
+        val raw = prefs.getString(KEY_CONTACT_SELECTIONS, null).orEmpty()
+        if (raw.isBlank()) return emptyMap()
+        return runCatching {
+            val obj = JSONObject(raw)
+            val map = linkedMapOf<String, String>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val key = keys.next()
+                val value = obj.optString(key)
+                if (key.isNotBlank() && value.isNotBlank()) {
+                    map[key] = value
+                }
+            }
+            map
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun saveContactSelections(map: Map<String, String>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_CONTACT_SELECTIONS, obj.toString()).apply()
+        _contactSelections.value = map.toMap()
+    }
+
+    companion object {
+        const val PROFILE_AUTO = "__auto__"
+        const val PROFILE_NONE = "__none__"
+        private const val PROFILES_DIR_NAME = "profil"
+        private const val PREFS_NAME = "asistenchat_reply_profiles"
+        private const val KEY_BUILT_IN_SEEDED = "builtin_seeded_v1"
+        private const val KEY_BUILT_IN_IDS = "builtin_profile_ids"
+        private const val KEY_DISABLED_IDS = "disabled_profile_ids"
+        private const val KEY_CONTACT_SELECTIONS = "contact_profile_selections_json"
+        private val BUILT_IN_FILES = listOf("kerja.md", "obrolan-santai.md")
+    }
+}

@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <exclude domain="sharedpref" path="asistenchat_secure_prefs.xml" />
+    <exclude domain="sharedpref" path="balasai_secure_prefs.xml" />
+    <exclude domain="database" path="asisten_chat.db" />
+    <exclude domain="database" path="asisten_chat.db-wal" />
+    <exclude domain="database" path="asisten_chat.db-shm" />
+</full-backup-content>

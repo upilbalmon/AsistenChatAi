@@ -1,0 +1,338 @@
+package com.example.data
+
+import com.example.model.ParsedReplyProfile
+import com.example.model.ProfileMatchResult
+import com.example.model.ProfileQuestion
+import com.example.model.ProfileQuestionAnalysis
+import com.example.model.ReplyProfile
+import com.example.model.ReplyProfileParseResult
+
+/**
+ * Parser ketat untuk profil balasan berformat Markdown (.md):
+ * - Front matter YAML (name dan pemicu) di antara garis "---"
+ * - Bagian wajib: "# Gaya", "# Pertanyaan", "# Aturan"
+ * - Format baris pertanyaan: "nomor. teks | pilihan; pilihan" (pilihan opsional)
+ * - Menolak file salah format atau yang mencoba mengatur API key / kirim otomatis.
+ */
+object ReplyProfileParser {
+    const val MAX_PROFILE_BYTES = 64 * 1024
+    private const val MAX_NAME_LENGTH = 60
+
+    private val QUESTION_REGEX = Regex("^(\\d+)\\.\\s+(.+)$")
+    private val HEADING_REGEX = Regex("^#\\s+(.+)$")
+    private val FORBIDDEN_FRONT_MATTER_KEYS = setOf(
+        "api_key",
+        "apikey",
+        "backup_api_key",
+        "gemini_api_key",
+        "openai_api_key",
+        "auto_send",
+        "autosend",
+        "kirim_otomatis",
+        "send_automatically"
+    )
+
+    fun parse(rawInput: String): ReplyProfileParseResult {
+        val normalized = rawInput.replace("\r\n", "\n").replace("\r", "\n").trimStart('\uFEFF')
+        if (normalized.isBlank()) {
+            return ReplyProfileParseResult.Error("Isi file profil kosong.")
+        }
+        if (normalized.toByteArray(Charsets.UTF_8).size > MAX_PROFILE_BYTES) {
+            return ReplyProfileParseResult.Error("Ukuran file profil terlalu besar (maksimal 64 KB).")
+        }
+
+        val lines = normalized.lines()
+        if (lines.firstOrNull()?.trim() != "---") {
+            return ReplyProfileParseResult.Error(
+                "Front matter tidak ditemukan. Awali file dengan garis '---'."
+            )
+        }
+
+        val closingIndex = (1 until lines.size).firstOrNull { lines[it].trim() == "---" }
+            ?: return ReplyProfileParseResult.Error(
+                "Penutup front matter '---' tidak ditemukan."
+            )
+
+        val frontMatterLines = lines.subList(1, closingIndex)
+        val bodyLines = lines.subList(closingIndex + 1, lines.size)
+
+        var name: String? = null
+        var hasTriggersKey = false
+        val triggers = mutableListOf<String>()
+        var readingTriggerList = false
+
+        for (rawLine in frontMatterLines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty() || trimmed.startsWith("#")) continue
+
+            if (readingTriggerList && trimmed.startsWith("-")) {
+                val item = trimmed.removePrefix("-").trim().unquote()
+                if (item.isNotEmpty()) triggers.add(item)
+                continue
+            }
+
+            val colonIndex = trimmed.indexOf(':')
+            if (colonIndex <= 0) {
+                return ReplyProfileParseResult.Error(
+                    "Format front matter tidak valid pada baris: '$trimmed'. Gunakan 'kunci: nilai'."
+                )
+            }
+
+            val key = trimmed.substring(0, colonIndex).trim().lowercase()
+            val value = trimmed.substring(colonIndex + 1).trim()
+            readingTriggerList = false
+
+            if (key in FORBIDDEN_FRONT_MATTER_KEYS) {
+                return ReplyProfileParseResult.Error(
+                    "Profil tidak boleh mengatur '$key' (API key atau kirim otomatis dilarang)."
+                )
+            }
+
+            when (key) {
+                "name", "nama" -> {
+                    name = value.unquote().trim()
+                }
+                "pemicu", "triggers" -> {
+                    hasTriggersKey = true
+                    if (value.isEmpty()) {
+                        readingTriggerList = true
+                    } else {
+                        triggers.addAll(parseTriggerValue(value))
+                    }
+                }
+            }
+        }
+
+        val cleanName = name?.trim().orEmpty()
+        if (cleanName.isEmpty()) {
+            return ReplyProfileParseResult.Error("Field 'name' wajib diisi pada front matter.")
+        }
+        if (cleanName.length > MAX_NAME_LENGTH) {
+            return ReplyProfileParseResult.Error("Nama profil maksimal $MAX_NAME_LENGTH karakter.")
+        }
+        if (!hasTriggersKey) {
+            return ReplyProfileParseResult.Error("Field 'pemicu' wajib ada pada front matter.")
+        }
+
+        val cleanTriggers = triggers
+            .map { it.trim().lowercase() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+
+        // Parsing bagian # Gaya, # Pertanyaan, # Aturan
+        val sections = linkedMapOf<String, MutableList<String>>()
+        var currentSection: String? = null
+
+        for (line in bodyLines) {
+            val headingMatch = HEADING_REGEX.matchEntire(line.trim())
+            if (headingMatch != null) {
+                val heading = headingMatch.groupValues[1].trim().lowercase()
+                currentSection = heading
+                sections.getOrPut(heading) { mutableListOf() }
+            } else if (currentSection != null) {
+                sections.getValue(currentSection).add(line)
+            }
+        }
+
+        val styleLines = sections["gaya"]
+            ?: return ReplyProfileParseResult.Error("Bagian wajib '# Gaya' tidak ditemukan.")
+        val questionLines = sections["pertanyaan"]
+            ?: return ReplyProfileParseResult.Error("Bagian wajib '# Pertanyaan' tidak ditemukan.")
+        val ruleLines = sections["aturan"]
+            ?: return ReplyProfileParseResult.Error("Bagian wajib '# Aturan' tidak ditemukan.")
+
+        val styleText = styleLines.joinToString("\n").trim()
+        if (styleText.isEmpty()) {
+            return ReplyProfileParseResult.Error("Bagian '# Gaya' tidak boleh kosong.")
+        }
+
+        val rulesText = ruleLines.joinToString("\n").trim()
+        if (rulesText.isEmpty()) {
+            return ReplyProfileParseResult.Error("Bagian '# Aturan' tidak boleh kosong.")
+        }
+
+        val questions = mutableListOf<ProfileQuestion>()
+        for (rawLine in questionLines) {
+            val trimmed = rawLine.trim()
+            if (trimmed.isEmpty()) continue
+            val match = QUESTION_REGEX.matchEntire(trimmed)
+                ?: return ReplyProfileParseResult.Error(
+                    "Format pertanyaan tidak valid: '$trimmed'. Gunakan 'nomor. teks | pilihan; pilihan'."
+                )
+            val number = match.groupValues[1].toIntOrNull()
+                ?: return ReplyProfileParseResult.Error("Nomor pertanyaan tidak valid: '$trimmed'.")
+            val remainder = match.groupValues[2].trim()
+            val parts = remainder.split("|", limit = 2)
+            val questionText = parts[0].trim()
+            if (questionText.isEmpty()) {
+                return ReplyProfileParseResult.Error("Teks pertanyaan nomor $number tidak boleh kosong.")
+            }
+            val options = if (parts.size == 2) {
+                parts[1].split(";")
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .distinct()
+            } else {
+                emptyList()
+            }
+            questions.add(
+                ProfileQuestion(
+                    number = number,
+                    text = questionText,
+                    options = options
+                )
+            )
+        }
+
+        return ReplyProfileParseResult.Success(
+            ParsedReplyProfile(
+                name = cleanName,
+                triggers = cleanTriggers,
+                styleText = styleText,
+                questions = questions,
+                rulesText = rulesText,
+                rawMarkdown = normalized.trim() + "\n"
+            )
+        )
+    }
+
+    fun slugify(raw: String): String {
+        val base = raw.lowercase()
+            .removeSuffix(".md")
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+            .take(40)
+        return base.ifEmpty { "profil" }
+    }
+
+    private fun parseTriggerValue(raw: String): List<String> {
+        val trimmed = raw.trim()
+        val unwrapped = if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            trimmed
+        }
+        return unwrapped.split(",", ";")
+            .map { it.trim().unquote() }
+            .filter { it.isNotEmpty() }
+    }
+
+    private fun String.unquote(): String {
+        val t = trim()
+        if (t.length >= 2) {
+            if ((t.startsWith("\"") && t.endsWith("\"")) ||
+                (t.startsWith("'") && t.endsWith("'"))
+            ) {
+                return t.substring(1, t.length - 1).trim()
+            }
+        }
+        return t
+    }
+}
+
+/**
+ * Pencocokan profil otomatis berdasarkan pemicu serta deteksi pertanyaan
+ * yang sudah terjawab di riwayat chat (maksimal 10 pesan terakhir).
+ */
+object ReplyProfileMatcher {
+    private val NON_WORD_REGEX = Regex("[^a-z0-9]+")
+    private val STOPWORDS = setOf(
+        "yang", "dari", "atau", "dengan", "untuk", "apakah", "bagaimana", "kapan",
+        "siapa", "mana", "ada", "bisa", "sudah", "belum", "saya", "anda", "kamu",
+        "ini", "itu", "akan", "juga", "tidak", "lagi", "kalau", "jika", "saat",
+        "mau", "nya", "di", "ke", "dan", "jadi", "masih", "punya", "utamanya"
+    )
+
+    fun matchAutomatically(
+        enabledProfiles: List<ReplyProfile>,
+        recentMessages: List<ChatMessageEntity>
+    ): ProfileMatchResult {
+        val active = enabledProfiles.filter { it.isEnabled }
+        if (active.isEmpty()) return ProfileMatchResult.NoMatch
+
+        val incomingText = recentMessages
+            .takeLast(10)
+            .filter { !it.isOutgoing }
+            .joinToString(" ") { it.text }
+            .lowercase()
+
+        if (incomingText.isBlank()) return ProfileMatchResult.NoMatch
+
+        val matched = active.mapNotNull { profile ->
+            val hits = profile.triggers
+                .map { it.trim().lowercase() }
+                .filter { trigger -> trigger.isNotEmpty() && containsTrigger(incomingText, trigger) }
+                .distinct()
+            if (hits.isNotEmpty()) profile to hits else null
+        }
+
+        return when (matched.size) {
+            0 -> ProfileMatchResult.NoMatch
+            1 -> ProfileMatchResult.SingleMatch(matched[0].first, matched[0].second)
+            else -> ProfileMatchResult.Ambiguous(matched)
+        }
+    }
+
+    fun analyzeQuestions(
+        profile: ReplyProfile,
+        recentMessages: List<ChatMessageEntity>
+    ): ProfileQuestionAnalysis {
+        if (profile.questions.isEmpty()) {
+            return ProfileQuestionAnalysis(emptyList(), emptyList())
+        }
+        val window = recentMessages.takeLast(10)
+        val outgoingText = window.filter { it.isOutgoing }.joinToString(" ") { it.text }.lowercase()
+        val allText = window.joinToString(" ") { it.text }.lowercase()
+
+        val unanswered = mutableListOf<ProfileQuestion>()
+        val skipped = mutableListOf<ProfileQuestion>()
+
+        for (question in profile.questions) {
+            if (isQuestionAnsweredInChat(question, outgoingText, allText)) {
+                skipped.add(question)
+            } else {
+                unanswered.add(question)
+            }
+        }
+        return ProfileQuestionAnalysis(unanswered = unanswered, skippedAlreadyAnswered = skipped)
+    }
+
+    private fun isQuestionAnsweredInChat(
+        question: ProfileQuestion,
+        outgoingText: String,
+        allText: String
+    ): Boolean {
+        if (outgoingText.isBlank() && allText.isBlank()) return false
+
+        // 1. Cek apakah salah satu pilihan eksplisit sudah dijawab oleh pengguna (pesan keluar)
+        if (outgoingText.isNotBlank()) {
+            val optionHit = question.options.any { option ->
+                val cleanOpt = option.trim().lowercase()
+                cleanOpt.length >= 4 && containsTrigger(outgoingText, cleanOpt)
+            }
+            if (optionHit) return true
+        }
+
+        // 2. Cek apakah kata kunci topik pertanyaan sudah terjawab secara jelas pada pesan keluar
+        val keywords = question.text
+            .lowercase()
+            .split(NON_WORD_REGEX)
+            .filter { it.length >= 4 && it !in STOPWORDS }
+            .distinct()
+
+        if (keywords.isEmpty() || outgoingText.isBlank()) return false
+
+        val matchedCount = keywords.count { containsTrigger(outgoingText, it) }
+        return if (keywords.size == 1) {
+            keywords[0].length >= 5 && matchedCount == 1
+        } else {
+            matchedCount >= 2
+        }
+    }
+
+    private fun containsTrigger(haystack: String, trigger: String): Boolean {
+        val escaped = Regex.escape(trigger)
+        val pattern = Regex("(^|[^a-z0-9])$escaped([^a-z0-9]|$)", RegexOption.IGNORE_CASE)
+        return pattern.containsMatchIn(haystack)
+    }
+}

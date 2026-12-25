@@ -1,0 +1,156 @@
+<resources>
+    <string name="app_name">Asisten Chat</string>
+    <string name="service_label">Asisten Chat Listener</string>
+
+    <!-- Common -->
+    <string name="action_save">Simpan</string>
+    <string name="action_cancel">Batal</string>
+    <string name="action_delete">Hapus</string>
+    <string name="action_clear_all">Hapus Semua</string>
+    <string name="action_close">Tutup</string>
+    <string name="action_open_settings">Pengaturan</string>
+    <string name="action_send">Kirim</string>
+    <string name="cd_back">Kembali</string>
+    <string name="cd_clear_search">Hapus pencarian</string>
+    <string name="cd_toggle_visibility">Tampilkan atau sembunyikan kunci API</string>
+    <string name="cd_paste_key">Tempel kunci API</string>
+    <string name="cd_clear_key">Hapus kunci API</string>
+    <string name="cd_open_settings">Buka Pengaturan</string>
+    <string name="cd_ai_assistant">Buka asisten AI</string>
+    <string name="cd_send_message">Kirim pesan</string>
+    <string name="cd_more_options">Opsi lainnya</string>
+
+    <!-- Chat List -->
+    <string name="chat_list_search_hint">Cari nama kontak atau pesan…</string>
+    <string name="chat_list_empty_title">Belum Ada Chat Pribadi</string>
+    <string name="chat_list_empty_desc">Pesan pribadi dari WhatsApp yang dipilih akan muncul di sini. Pesan grup diabaikan otomatis dan tidak disimpan.</string>
+    <string name="chat_list_empty_search">Tidak ada chat yang cocok dengan pencarian.</string>
+    <string name="chat_list_no_source_warning">Aktifkan WhatsApp atau WhatsApp Business di Pengaturan agar pesan masuk tercatat.</string>
+    <string name="label_wa">WA</string>
+    <string name="label_wa_business">WA Bisnis</string>
+    <string name="banner_notif_access_title">Akses Notifikasi Belum Aktif</string>
+    <string name="banner_notif_access_desc">Izinkan Asisten Chat membaca notifikasi pesan pribadi WhatsApp agar dapat tampil dan dibalas secara manual.</string>
+    <string name="banner_notif_access_cta">Izinkan</string>
+    <string name="banner_api_missing_title">API Key Belum Diatur</string>
+    <string name="banner_api_missing_desc">Atur API Key di Pengaturan untuk memakai bantuan menulis AI.</string>
+    <string name="banner_api_missing_cta">Atur</string>
+    <string name="chat_delete_confirm_title">Hapus Chat Ini?</string>
+    <string name="chat_delete_confirm_desc">Seluruh pesan tersimpan dari %1$s akan dihapus dari perangkat ini.</string>
+
+    <!-- Chat Room -->
+    <string name="room_composer_hint">Ketik pesan atau poin balasan…</string>
+    <string name="room_empty_messages">Belum ada pesan di ruang chat ini.</string>
+    <string name="room_unsent_badge">Belum terkirim</string>
+    <string name="room_retry_or_open">Salin &amp; buka WhatsApp</string>
+    <string name="room_menu_open_wa">Buka di WhatsApp</string>
+    <string name="room_menu_delete_chat">Hapus chat</string>
+    <string name="room_ai_bar_regenerate">Buat ulang</string>
+    <string name="room_ai_bar_restore">Kembalikan teks asal</string>
+    <string name="room_ai_generating">Menyusun draf dengan AI…</string>
+    <string name="room_send_failed_copied">Gagal kirim lewat notifikasi. Teks disalin &amp; membuka %1$s.</string>
+    <string name="room_send_failed_no_wa">Gagal kirim &amp; aplikasi WhatsApp tidak ditemukan. Teks sudah disalin.</string>
+    <string name="room_ai_needs_input">Ketik pesan terlebih dulu di kolom ketik untuk memakai aksi ini.</string>
+    <string name="room_ai_needs_incoming">Belum ada pesan masuk untuk dijadikan dasar balasan.</string>
+    <string name="room_ai_needs_api_key">Atur API Key terlebih dulu di Pengaturan.</string>
+    <string name="room_ai_sheet_title">Asisten Tulis AI</string>
+    <string name="room_ai_sheet_subtitle">Hanya bekerja saat ditekan · konteks 10 pesan terakhir · tidak mengirim otomatis.</string>
+    <string name="room_ai_tone_label">Pilih Nada</string>
+    <string name="room_ai_length_label">Ubah Panjang</string>
+    <string name="room_ai_translate_label">Pilih Bahasa Tujuan</string>
+
+    <!-- Settings Screen -->
+    <string name="settings_title">Pengaturan</string>
+    <string name="settings_section_sources">Sumber Chat</string>
+    <string name="settings_wa_personal">WhatsApp</string>
+    <string name="settings_wa_desc">com.whatsapp</string>
+    <string name="settings_wa_business">WhatsApp Business</string>
+    <string name="settings_wab_desc">com.whatsapp.w4b</string>
+    <string name="settings_sources_note">Boleh pilih satu atau keduanya. Pesan grup diabaikan total dan tidak disimpan. Aplikasi yang tidak dipilih diabaikan.</string>
+
+    <string name="settings_section_api">API Key Utama</string>
+    <string name="settings_api_key_label">API Key AI</string>
+    <string name="settings_api_key_hint">AIza…, AQ.…, sk-…, gsk_…, xai-…, sk-ant-…</string>
+    <string name="settings_api_storage_note">Disimpan lokal terenkripsi dengan Android Keystore dan dikecualikan dari backup cloud.</string>
+    <string name="settings_api_saved">API Key utama tersimpan aman.</string>
+    <string name="settings_api_cleared">API Key utama dihapus.</string>
+    <string name="settings_provider_detected">Provider Terdeteksi</string>
+    <string name="settings_provider_unknown">Format belum dikenali</string>
+    <string name="settings_provider_empty">Masukkan API Key untuk deteksi otomatis</string>
+    <string name="settings_supported_prefixes">Mendukung: Gemini (AIza… / AQ.…), OpenAI (sk-…), Groq (gsk_…), xAI (xai-…), Anthropic (sk-ant-…)</string>
+    <string name="settings_model_label">Model AI</string>
+    <string name="settings_model_recommended">Cepat &amp; Hemat</string>
+    <string name="settings_fetch_models">Ambil Model</string>
+    <string name="settings_fetching_models">Mengambil…</string>
+    <string name="settings_test_key">Uji API key</string>
+    <string name="settings_testing_key">Menguji…</string>
+    <string name="settings_fetch_success">%1$d model tersedia dari %2$s</string>
+    <string name="settings_model_picker_title">Pilih Model %1$s</string>
+    <string name="settings_model_search_hint">Cari nama model…</string>
+    <string name="settings_model_custom_label">Atau masukkan ID model kustom</string>
+    <string name="settings_model_favorites_header">Favorit</string>
+    <string name="settings_model_all_header">Daftar Model</string>
+    <string name="settings_model_favorite_badge">Favorit</string>
+    <string name="settings_model_favorite_added">Ditambahkan ke favorit: %1$s</string>
+    <string name="settings_model_favorite_removed">Dihapus dari favorit: %1$s</string>
+    <string name="cd_favorite_model">Tambahkan %1$s ke favorit</string>
+    <string name="cd_unfavorite_model">Hapus %1$s dari favorit</string>
+    <string name="settings_save_key">Simpan Kunci &amp; Model</string>
+
+    <string name="settings_section_privacy">Izin &amp; Penyimpanan Lokal</string>
+    <string name="settings_notif_access_title">Akses Notifikasi Android</string>
+    <string name="settings_notif_granted">Diizinkan</string>
+    <string name="settings_notif_denied">Belum Diizinkan</string>
+    <string name="settings_encryption_title">Enkripsi Kunci Lokal</string>
+    <string name="settings_encryption_desc">AES-256-GCM · Android Keystore aktif</string>
+    <string name="settings_encryption_fallback">Penyimpanan lokal terisolasi (mode privat)</string>
+    <string name="settings_retention_title">Retensi Pesan Lokal</string>
+    <string name="settings_retention_desc">Semua pesan tersimpan di perangkat (Room) tanpa duplikat dan otomatis dihapus setelah 30 hari.</string>
+    <string name="settings_clear_chats_title">Hapus Semua Chat</string>
+    <string name="settings_clear_chats_desc">Hapus permanen seluruh riwayat chat yang tersimpan di perangkat ini.</string>
+    <string name="settings_clear_chats_confirm_title">Hapus Semua Chat?</string>
+    <string name="settings_clear_chats_confirm_desc">Seluruh percakapan pribadi yang tersimpan di perangkat akan dihapus permanen.</string>
+
+    <!-- New Chat Screen -->
+    <string name="new_chat_title">Chat Baru</string>
+    <string name="cd_new_chat">Mulai chat baru</string>
+    <string name="new_chat_phone_section">Nomor Tujuan</string>
+    <string name="new_chat_phone_label">Nomor WhatsApp</string>
+    <string name="new_chat_phone_hint">0812 3456 7890 atau +62…</string>
+    <string name="new_chat_pick_contact">Pilih dari kontak</string>
+    <string name="new_chat_pick_contact_note">Menggunakan pemilih kontak bawaan Android tanpa izin baca kontak.</string>
+    <string name="new_chat_phone_invalid">Masukkan nomor telepon yang valid (8–15 digit).</string>
+    <string name="new_chat_phone_preview">Tautan: wa.me/%1$s</string>
+    <string name="new_chat_app_section">Pilih Aplikasi</string>
+    <string name="new_chat_message_section">Pesan</string>
+    <string name="new_chat_composer_hint">Ketik pesan atau poin singkat…</string>
+    <string name="new_chat_ai_sheet_subtitle">Hanya bekerja saat ditekan · tanpa menambah fakta atau janji · tidak mengirim otomatis.</string>
+    <string name="new_chat_open_wa">Buka di WhatsApp</string>
+    <string name="new_chat_open_wab">Buka di WA Bisnis</string>
+    <string name="new_chat_footer_note">Pesan tidak ditandai sebagai terkirim. Anda memeriksa lalu menekan kirim sendiri di WhatsApp.</string>
+
+    <!-- Reply Profiles (.md) -->
+    <string name="profile_section_title">Profil Balasan (.md)</string>
+    <string name="profile_section_desc">Atur gaya, pertanyaan, dan aturan balasan dari file .md. Profil tidak dapat mengubah API key atau mengirim otomatis.</string>
+    <string name="profile_import_button">Impor .md</string>
+    <string name="profile_empty_list">Belum ada profil. Impor file .md dengan front matter name/pemicu serta bagian # Gaya, # Pertanyaan, dan # Aturan.</string>
+    <string name="profile_delete_confirm_title">Hapus Profil Ini?</string>
+    <string name="profile_delete_confirm_desc">Profil %1$s akan dihapus dari perangkat ini. Kontak yang memakainya akan kembali ke mode Otomatis.</string>
+    <string name="profile_editor_hint">Wajib: front matter (name, pemicu) serta bagian # Gaya, # Pertanyaan (nomor. teks | pilihan; pilihan), dan # Aturan.</string>
+    <string name="cd_edit_profile">Edit profil %1$s</string>
+    <string name="cd_share_profile">Bagikan profil %1$s</string>
+    <string name="cd_delete_profile">Hapus profil %1$s</string>
+    <string name="profile_auto_label">Otomatis</string>
+    <string name="profile_auto_desc">Pilih profil otomatis berdasarkan kata pemicu di pesan masuk.</string>
+    <string name="profile_none_label">Tanpa profil</string>
+    <string name="profile_none_desc">Gunakan bantuan AI standar tanpa gaya atau aturan khusus.</string>
+    <string name="profile_picker_title">Pilih Profil Balasan</string>
+    <string name="profile_picker_subtitle">Pilihan ini diingat per kontak dan bisa diubah kapan saja.</string>
+    <string name="profile_ambiguous_title">Pilih Profil untuk Balasan Ini</string>
+    <string name="profile_ambiguous_subtitle">Lebih dari satu profil cocok dengan pemicu chat ini. Pilih salah satu.</string>
+    <string name="profile_nomatch_subtitle">Belum ada pemicu yang cocok. Pilih profil secara manual atau lanjut tanpa profil.</string>
+    <string name="profile_questions_subtitle">Jawab seperlunya atau tekan Lewati. Draf tetap masuk kolom ketik.</string>
+    <string name="profile_questions_auto_skipped">%1$d pertanyaan dilewati otomatis karena sudah terjawab di chat.</string>
+    <string name="profile_question_skip">Lewati</string>
+    <string name="profile_question_input_hint">Isian bebas (opsional)…</string>
+    <string name="profile_generate_draft">Buat draf AI</string>
+</resources>

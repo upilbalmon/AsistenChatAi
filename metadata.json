@@ -1,0 +1,8 @@
+{
+  "name": "Asisten Chat",
+  "description": "Aplikasi chat pribadi berbantuan AI untuk membalas, merapikan, menyempurnakan, mengubah nada, dan menerjemahkan pesan WhatsApp secara manual.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

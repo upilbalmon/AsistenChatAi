@@ -1,0 +1,855 @@
+package com.example.viewmodel
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.example.AsistenChatApplication
+import com.example.data.AiApiClient
+import com.example.data.ChatMessageEntity
+import com.example.data.ChatThread
+import com.example.data.ReplyProfileMatcher
+import com.example.data.ReplyProfileRepository
+import com.example.data.SecureKeyStore
+import com.example.model.AiModelOption
+import com.example.model.AiProvider
+import com.example.model.AiWritingAction
+import com.example.model.AppSettings
+import com.example.model.DeliveryStatus
+import com.example.model.ProfileMatchResult
+import com.example.model.ReplyProfile
+import com.example.service.ChatNotificationFilter
+import com.example.service.WhatsAppLaunchHelper
+import com.example.service.WhatsAppNotificationListenerService
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
+
+data class ModelFetchUiState(
+    val isLoading: Boolean = false,
+    val provider: AiProvider = AiProvider.UNKNOWN,
+    val models: List<AiModelOption> = emptyList(),
+    val message: String? = null,
+    val isError: Boolean = false
+)
+
+data class ApiKeyTestUiState(
+    val isTesting: Boolean = false,
+    val isSuccess: Boolean = false,
+    val message: String? = null
+)
+
+data class ComposerState(
+    val text: String = "",
+    val isGeneratingAi: Boolean = false,
+    val aiError: String? = null,
+    val lastAiAction: AiWritingAction? = null,
+    val lastAiLabel: String? = null,
+    val lastAiProviderLabel: String? = null,
+    val usedBackupKey: Boolean = false,
+    val originalTextBeforeAi: String? = null,
+    val hasAiDraftApplied: Boolean = false,
+    val isSending: Boolean = false,
+    val lastProfileId: String? = null,
+    val lastProfileName: String? = null,
+    val lastProfileAnswers: Map<Int, String> = emptyMap()
+)
+
+data class NewChatState(
+    val phoneInput: String = "",
+    val pickedContactName: String? = null,
+    val selectedPackage: String = ChatNotificationFilter.PKG_WHATSAPP,
+    val composer: ComposerState = ComposerState()
+)
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MainViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val container = (application as AsistenChatApplication).container
+    private val prefsRepo = container.preferencesRepository
+    private val profileRepo = container.replyProfileRepository
+    private val chatRepo = container.chatRepository
+    private val aiApiClient = container.aiApiClient
+    private val aiAssistantService = container.aiAssistantService
+    private val replyActionStore = container.replyActionStore
+
+    val settings: StateFlow<AppSettings> = prefsRepo.settings
+    val replyProfiles: StateFlow<List<ReplyProfile>> = profileRepo.profiles
+    val contactProfileSelections: StateFlow<Map<String, String>> = profileRepo.contactSelections
+    val isKeystoreEncrypted: Boolean get() = prefsRepo.isKeystoreEncrypted
+
+    private val _isNotificationAccessGranted = MutableStateFlow(
+        WhatsAppNotificationListenerService.isNotificationAccessGranted(application)
+    )
+    val isNotificationAccessGranted: StateFlow<Boolean> = _isNotificationAccessGranted.asStateFlow()
+
+    val isServiceConnected: StateFlow<Boolean> = WhatsAppNotificationListenerService.isConnected
+
+    private val _searchQuery = MutableStateFlow("")
+    val searchQuery: StateFlow<String> = _searchQuery.asStateFlow()
+
+    val allThreads: StateFlow<List<ChatThread>> = chatRepo.threads.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    val filteredThreads: StateFlow<List<ChatThread>> = combine(allThreads, _searchQuery) { list, q ->
+        val query = q.trim().lowercase()
+        if (query.isEmpty()) list
+        else list.filter { thread ->
+            thread.senderName.lowercase().contains(query) ||
+                thread.lastMessageText.lowercase().contains(query) ||
+                thread.appShortLabel.lowercase().contains(query)
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = emptyList()
+    )
+
+    private val _activeContactKey = MutableStateFlow<String?>(null)
+    val activeContactKey: StateFlow<String?> = _activeContactKey.asStateFlow()
+
+    val activeThread: StateFlow<ChatThread?> = combine(allThreads, _activeContactKey) { threads, key ->
+        if (key == null) null else threads.firstOrNull { it.contactKey == key }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = null
+    )
+
+    val activeMessages: StateFlow<List<ChatMessageEntity>> = _activeContactKey
+        .flatMapLatest { key ->
+            if (key == null) flowOf(emptyList()) else chatRepo.messagesForContact(key)
+        }
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
+
+    val activeContactProfileSelection: StateFlow<String> = combine(
+        _activeContactKey,
+        contactProfileSelections
+    ) { key, selections ->
+        if (key == null) ReplyProfileRepository.PROFILE_AUTO
+        else selections[key] ?: ReplyProfileRepository.PROFILE_AUTO
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = ReplyProfileRepository.PROFILE_AUTO
+    )
+
+    val activeAutoProfileMatch: StateFlow<ProfileMatchResult> = combine(
+        replyProfiles,
+        activeMessages
+    ) { profiles, messages ->
+        ReplyProfileMatcher.matchAutomatically(profiles, messages)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = ProfileMatchResult.NoMatch
+    )
+
+    private val _composerState = MutableStateFlow(ComposerState())
+    val composerState: StateFlow<ComposerState> = _composerState.asStateFlow()
+
+    private val _newChatState = MutableStateFlow(NewChatState())
+    val newChatState: StateFlow<NewChatState> = _newChatState.asStateFlow()
+
+    private val _modelFetchState = MutableStateFlow(ModelFetchUiState())
+    val modelFetchState: StateFlow<ModelFetchUiState> = _modelFetchState.asStateFlow()
+
+    private val _backupModelFetchState = MutableStateFlow(ModelFetchUiState())
+    val backupModelFetchState: StateFlow<ModelFetchUiState> = _backupModelFetchState.asStateFlow()
+
+    private val _primaryTestState = MutableStateFlow(ApiKeyTestUiState())
+    val primaryTestState: StateFlow<ApiKeyTestUiState> = _primaryTestState.asStateFlow()
+
+    private val _backupTestState = MutableStateFlow(ApiKeyTestUiState())
+    val backupTestState: StateFlow<ApiKeyTestUiState> = _backupTestState.asStateFlow()
+
+    private var primaryTestJob: Job? = null
+    private var backupTestJob: Job? = null
+
+    private val _toastMessage = MutableStateFlow<String?>(null)
+    val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
+
+    fun onAppResumed() {
+        _isNotificationAccessGranted.value =
+            WhatsAppNotificationListenerService.isNotificationAccessGranted(getApplication())
+        viewModelScope.launch {
+            chatRepo.pruneOldMessages()
+        }
+    }
+
+    fun setSearchQuery(query: String) {
+        _searchQuery.value = query
+    }
+
+    fun openChat(contactKey: String) {
+        _activeContactKey.value = contactKey
+        _composerState.value = ComposerState()
+        viewModelScope.launch {
+            chatRepo.markContactRead(contactKey)
+        }
+    }
+
+    fun closeChat() {
+        _activeContactKey.value = null
+        _composerState.value = ComposerState()
+    }
+
+    fun updateComposerText(newText: String) {
+        _composerState.value = _composerState.value.copy(
+            text = newText,
+            aiError = null
+        )
+    }
+
+    fun restoreOriginalTextBeforeAi() {
+        val current = _composerState.value
+        val original = current.originalTextBeforeAi ?: return
+        _composerState.value = current.copy(
+            text = original,
+            hasAiDraftApplied = false,
+            originalTextBeforeAi = null,
+            lastAiLabel = null,
+            lastAiProviderLabel = null,
+            usedBackupKey = false,
+            aiError = null
+        )
+    }
+
+    fun regenerateLastAiAction() {
+        val current = _composerState.value
+        val lastAction = current.lastAiAction ?: return
+        val baseInput = current.originalTextBeforeAi ?: current.text
+        val reusedProfile = current.lastProfileId?.let { id ->
+            replyProfiles.value.firstOrNull { it.id == id && it.isEnabled }
+        }
+        runAiAction(
+            action = lastAction,
+            inputOverride = baseInput,
+            keepOriginal = true,
+            activeProfile = reusedProfile,
+            profileAnswers = current.lastProfileAnswers
+        )
+    }
+
+    fun runAiAction(
+        action: AiWritingAction,
+        inputOverride: String? = null,
+        keepOriginal: Boolean = false,
+        activeProfile: ReplyProfile? = null,
+        profileAnswers: Map<Int, String> = emptyMap()
+    ) {
+        val thread = activeThread.value ?: return
+        val currentSettings = settings.value
+        if (!currentSettings.hasAnyApiConfigured) {
+            _toastMessage.value = "Atur API Key terlebih dulu di Pengaturan."
+            return
+        }
+
+        val currentComposer = _composerState.value
+        val sourceText = inputOverride ?: currentComposer.text
+
+        if (action.requiresComposerText && sourceText.isBlank()) {
+            _toastMessage.value = "Ketik pesan terlebih dulu di kolom ketik untuk memakai aksi ini."
+            return
+        }
+
+        val contextMessages = activeMessages.value
+        if (action == AiWritingAction.GenerateReply && contextMessages.none { !it.isOutgoing }) {
+            _toastMessage.value = "Belum ada pesan masuk untuk dijadikan dasar balasan."
+            return
+        }
+
+        val savedOriginal = when {
+            keepOriginal -> currentComposer.originalTextBeforeAi ?: sourceText
+            currentComposer.hasAiDraftApplied && currentComposer.originalTextBeforeAi != null ->
+                currentComposer.originalTextBeforeAi
+            else -> currentComposer.text
+        }
+
+        _composerState.value = currentComposer.copy(
+            isGeneratingAi = true,
+            aiError = null,
+            lastAiAction = action,
+            originalTextBeforeAi = savedOriginal,
+            lastProfileId = activeProfile?.id,
+            lastProfileName = activeProfile?.name,
+            lastProfileAnswers = profileAnswers
+        )
+
+        viewModelScope.launch {
+            val recentForAi = chatRepo.getLastMessagesForAiContext(thread.contactKey)
+            val result = aiAssistantService.runAction(
+                action = action,
+                settings = currentSettings,
+                recentMessages = recentForAi,
+                composerText = sourceText,
+                contactName = thread.senderName,
+                activeProfile = activeProfile,
+                profileAnswers = profileAnswers
+            )
+            result.onSuccess { outcome ->
+                val label = if (activeProfile != null) {
+                    "${action.displayLabel} · ${activeProfile.name}"
+                } else {
+                    action.displayLabel
+                }
+                _composerState.value = _composerState.value.copy(
+                    text = outcome.text,
+                    isGeneratingAi = false,
+                    aiError = null,
+                    lastAiAction = action,
+                    lastAiLabel = label,
+                    lastAiProviderLabel = if (outcome.usedBackup) {
+                        "${outcome.provider.shortName} (Cadangan)"
+                    } else {
+                        outcome.provider.shortName
+                    },
+                    usedBackupKey = outcome.usedBackup,
+                    originalTextBeforeAi = savedOriginal,
+                    hasAiDraftApplied = true,
+                    lastProfileId = activeProfile?.id,
+                    lastProfileName = activeProfile?.name,
+                    lastProfileAnswers = profileAnswers
+                )
+            }.onFailure { error ->
+                val msg = error.message ?: "Gagal menghubungi AI."
+                _composerState.value = _composerState.value.copy(
+                    isGeneratingAi = false,
+                    aiError = msg
+                )
+                _toastMessage.value = msg
+            }
+        }
+    }
+
+    fun sendCurrentMessage() {
+        val thread = activeThread.value ?: return
+        val textToSend = _composerState.value.text.trim()
+        if (textToSend.isEmpty() || _composerState.value.isSending) return
+
+        _composerState.value = _composerState.value.copy(isSending = true, aiError = null)
+
+        val context = getApplication<Application>()
+        val storedAction = replyActionStore.get(thread.contactKey)
+        val sent = if (storedAction != null) {
+            container.sendRemoteInput(context, storedAction.action, textToSend)
+        } else {
+            false
+        }
+
+        val status = if (sent) DeliveryStatus.SENT else DeliveryStatus.FAILED
+        viewModelScope.launch {
+            chatRepo.recordOutgoingMessage(
+                packageName = thread.packageName,
+                senderName = thread.senderName,
+                text = textToSend,
+                status = status,
+                contactKeyOverride = thread.contactKey
+            )
+            chatRepo.markContactRead(thread.contactKey)
+        }
+
+        if (sent) {
+            _composerState.value = ComposerState()
+        } else {
+            // Gagal kirim atau aksi balas hilang: salin teks dan buka WhatsApp yang sesuai
+            WhatsAppLaunchHelper.copyToClipboard(context, textToSend)
+            val phoneHint = replyActionStore.getPhoneNumber(thread.contactKey, thread.senderName)
+            val opened = WhatsAppLaunchHelper.openWhatsApp(context, thread.packageName, phoneHint)
+            val appName = ChatNotificationFilter.appLabelFor(thread.packageName)
+            _toastMessage.value = if (opened) {
+                "Gagal kirim lewat notifikasi. Teks disalin & membuka $appName."
+            } else {
+                "Gagal kirim & aplikasi $appName tidak ditemukan. Teks sudah disalin."
+            }
+            _composerState.value = ComposerState()
+        }
+    }
+
+    fun copyAndOpenWhatsApp(text: String, thread: ChatThread? = activeThread.value) {
+        val target = thread ?: return
+        val context = getApplication<Application>()
+        if (text.isNotBlank()) {
+            WhatsAppLaunchHelper.copyToClipboard(context, text)
+        }
+        val phoneHint = replyActionStore.getPhoneNumber(target.contactKey, target.senderName)
+        val opened = WhatsAppLaunchHelper.openWhatsApp(context, target.packageName, phoneHint)
+        val appName = ChatNotificationFilter.appLabelFor(target.packageName)
+        _toastMessage.value = if (opened) {
+            if (text.isNotBlank()) "Teks disalin & membuka $appName." else "Membuka $appName."
+        } else {
+            "Aplikasi $appName tidak ditemukan."
+        }
+    }
+
+    fun deleteChat(contactKey: String) {
+        if (_activeContactKey.value == contactKey) {
+            closeChat()
+        }
+        replyActionStore.remove(contactKey)
+        profileRepo.removeContactSelection(contactKey)
+        viewModelScope.launch {
+            chatRepo.deleteContact(contactKey)
+        }
+        _toastMessage.value = "Chat dihapus."
+    }
+
+    fun clearAllChats() {
+        closeChat()
+        replyActionStore.clear()
+        profileRepo.clearAllContactSelections()
+        viewModelScope.launch {
+            chatRepo.deleteAll()
+        }
+        _toastMessage.value = "Semua chat telah dihapus."
+    }
+
+    // --- Profil Balasan (.md) ---
+
+    fun importProfileMarkdown(rawMarkdown: String, fileName: String?): Result<ReplyProfile> {
+        val result = profileRepo.importProfile(rawMarkdown, fileName)
+        result.onSuccess { profile ->
+            _toastMessage.value = "Profil '${profile.name}' berhasil diimpor dan siap dipakai."
+        }.onFailure { err ->
+            _toastMessage.value = err.message ?: "Format file profil tidak valid."
+        }
+        return result
+    }
+
+    fun updateProfileMarkdown(profileId: String, newMarkdown: String): Result<ReplyProfile> {
+        val result = profileRepo.updateProfile(profileId, newMarkdown)
+        result.onSuccess { profile ->
+            _toastMessage.value = "Profil '${profile.name}' berhasil diperbarui."
+        }
+        return result
+    }
+
+    fun setProfileEnabled(profileId: String, enabled: Boolean) {
+        profileRepo.setProfileEnabled(profileId, enabled)
+        _toastMessage.value = if (enabled) "Profil diaktifkan." else "Profil dinonaktifkan."
+    }
+
+    fun deleteProfile(profileId: String) {
+        val removed = profileRepo.deleteProfile(profileId)
+        if (removed) {
+            _toastMessage.value = "Profil dihapus."
+        }
+    }
+
+    fun shareProfile(profile: ReplyProfile) {
+        val context = getApplication<Application>()
+        runCatching {
+            context.startActivity(profileRepo.buildShareIntent(profile))
+        }.onFailure {
+            _toastMessage.value = "Tidak dapat membagikan file profil."
+        }
+    }
+
+    fun setActiveContactProfileSelection(selection: String) {
+        val key = _activeContactKey.value ?: return
+        profileRepo.setContactProfileSelection(key, selection)
+    }
+
+    // --- Pengaturan Sumber Chat ---
+
+    fun setWaPersonalEnabled(enabled: Boolean) {
+        prefsRepo.setWaPersonalEnabled(enabled)
+    }
+
+    fun setWaBusinessEnabled(enabled: Boolean) {
+        prefsRepo.setWaBusinessEnabled(enabled)
+    }
+
+    fun toggleFavoriteModel(provider: AiProvider, modelId: String): Boolean {
+        return prefsRepo.toggleFavoriteModel(provider, modelId)
+    }
+
+    // --- API Key Utama ---
+
+    fun saveApiKeyAndModel(rawKey: String, modelId: String) {
+        val validation = SecureKeyStore.validateApiKeyFormat(rawKey)
+        if (!validation.isValid) {
+            _toastMessage.value = (validation as? com.example.data.ApiKeyValidationResult.Invalid)?.message
+                ?: "Format API Key tidak valid."
+            return
+        }
+        prefsRepo.saveApiConfig(rawKey, modelId)
+        clearPrimaryTestResult()
+        _toastMessage.value = "API Key utama tersimpan aman."
+    }
+
+    fun clearApiKey() {
+        prefsRepo.clearApiKey()
+        _modelFetchState.value = ModelFetchUiState()
+        clearPrimaryTestResult()
+        _toastMessage.value = "API Key utama dihapus."
+    }
+
+    fun clearPrimaryTestResult() {
+        primaryTestJob?.cancel()
+        primaryTestJob = null
+        _primaryTestState.value = ApiKeyTestUiState()
+    }
+
+    fun testPrimaryApiKey(rawKey: String, modelId: String) {
+        primaryTestJob?.cancel()
+        val provider = SecureKeyStore.resolveProvider(rawKey)
+        if (provider == AiProvider.UNKNOWN) {
+            _primaryTestState.value = ApiKeyTestUiState(
+                isTesting = false,
+                isSuccess = false,
+                message = "Format API key tidak dikenali atau masih kosong."
+            )
+            return
+        }
+        val effectiveModel = modelId.trim().removePrefix("models/").ifBlank { provider.defaultFastModel }
+        _primaryTestState.value = ApiKeyTestUiState(isTesting = true)
+        primaryTestJob = viewModelScope.launch {
+            aiApiClient.testApiKey(
+                rawApiKey = rawKey,
+                provider = provider,
+                modelId = effectiveModel
+            ).onSuccess { res ->
+                _primaryTestState.value = ApiKeyTestUiState(
+                    isTesting = false,
+                    isSuccess = true,
+                    message = "Berhasil · ${res.provider.displayName} · ${res.modelId} · ${res.latencyMs} ms"
+                )
+            }.onFailure { err ->
+                _primaryTestState.value = ApiKeyTestUiState(
+                    isTesting = false,
+                    isSuccess = false,
+                    message = err.message ?: AiApiClient.MSG_CONNECTION_TIMEOUT
+                )
+            }
+        }
+    }
+
+    fun fetchModels(rawKey: String) {
+        val provider = SecureKeyStore.resolveProvider(rawKey)
+        if (provider == AiProvider.UNKNOWN) {
+            _modelFetchState.value = ModelFetchUiState(
+                isError = true,
+                message = "Format API Key belum dikenali."
+            )
+            return
+        }
+        _modelFetchState.value = ModelFetchUiState(isLoading = true, provider = provider)
+        viewModelScope.launch {
+            aiApiClient.fetchAvailableModels(rawKey, provider)
+                .onSuccess { list ->
+                    _modelFetchState.value = ModelFetchUiState(
+                        isLoading = false,
+                        provider = provider,
+                        models = list,
+                        message = "${list.size} model tersedia dari ${provider.displayName}",
+                        isError = false
+                    )
+                }
+                .onFailure { err ->
+                    _modelFetchState.value = ModelFetchUiState(
+                        isLoading = false,
+                        provider = provider,
+                        message = err.message ?: "Gagal mengambil daftar model.",
+                        isError = true
+                    )
+                }
+        }
+    }
+
+    // --- API Key Cadangan ---
+
+    fun saveBackupApiKeyAndModel(rawKey: String, modelId: String) {
+        val validation = SecureKeyStore.validateApiKeyFormat(rawKey)
+        if (!validation.isValid) {
+            _toastMessage.value = (validation as? com.example.data.ApiKeyValidationResult.Invalid)?.message
+                ?: "Format API Key cadangan tidak valid."
+            return
+        }
+        prefsRepo.saveBackupApiConfig(rawKey, modelId)
+        clearBackupTestResult()
+        _toastMessage.value = "API Key cadangan tersimpan aman."
+    }
+
+    fun clearBackupApiKey() {
+        prefsRepo.clearBackupApiKey()
+        _backupModelFetchState.value = ModelFetchUiState()
+        clearBackupTestResult()
+        _toastMessage.value = "API Key cadangan dihapus."
+    }
+
+    fun clearBackupTestResult() {
+        backupTestJob?.cancel()
+        backupTestJob = null
+        _backupTestState.value = ApiKeyTestUiState()
+    }
+
+    fun fetchBackupModels(rawKey: String) {
+        val provider = SecureKeyStore.resolveProvider(rawKey)
+        if (provider == AiProvider.UNKNOWN) {
+            _backupModelFetchState.value = ModelFetchUiState(
+                isError = true,
+                message = "Format API Key cadangan belum dikenali."
+            )
+            return
+        }
+        _backupModelFetchState.value = ModelFetchUiState(isLoading = true, provider = provider)
+        viewModelScope.launch {
+            aiApiClient.fetchAvailableModels(rawKey, provider)
+                .onSuccess { list ->
+                    _backupModelFetchState.value = ModelFetchUiState(
+                        isLoading = false,
+                        provider = provider,
+                        models = list,
+                        message = "${list.size} model tersedia dari ${provider.displayName}",
+                        isError = false
+                    )
+                }
+                .onFailure { err ->
+                    _backupModelFetchState.value = ModelFetchUiState(
+                        isLoading = false,
+                        provider = provider,
+                        message = err.message ?: "Gagal mengambil daftar model cadangan.",
+                        isError = true
+                    )
+                }
+        }
+    }
+
+    fun testBackupApiKey(rawKey: String, modelId: String) {
+        backupTestJob?.cancel()
+        val provider = SecureKeyStore.resolveProvider(rawKey)
+        if (provider == AiProvider.UNKNOWN) {
+            _backupTestState.value = ApiKeyTestUiState(
+                isTesting = false,
+                isSuccess = false,
+                message = "Format API key cadangan tidak dikenali atau masih kosong."
+            )
+            return
+        }
+        val effectiveModel = modelId.trim().removePrefix("models/").ifBlank { provider.defaultFastModel }
+        _backupTestState.value = ApiKeyTestUiState(isTesting = true)
+        backupTestJob = viewModelScope.launch {
+            aiApiClient.testApiKey(
+                rawApiKey = rawKey,
+                provider = provider,
+                modelId = effectiveModel
+            ).onSuccess { res ->
+                _backupTestState.value = ApiKeyTestUiState(
+                    isTesting = false,
+                    isSuccess = true,
+                    message = "Berhasil · ${res.provider.displayName} · ${res.modelId} · ${res.latencyMs} ms"
+                )
+            }.onFailure { err ->
+                _backupTestState.value = ApiKeyTestUiState(
+                    isTesting = false,
+                    isSuccess = false,
+                    message = err.message ?: AiApiClient.MSG_CONNECTION_TIMEOUT
+                )
+            }
+        }
+    }
+
+    // --- Chat Baru (wa.me tanpa izin baca kontak & tanpa tandai terkirim) ---
+
+    fun prepareNewChat() {
+        val currentSettings = settings.value
+        val defaultPkg = when {
+            currentSettings.waPersonalEnabled -> ChatNotificationFilter.PKG_WHATSAPP
+            currentSettings.waBusinessEnabled -> ChatNotificationFilter.PKG_WHATSAPP_BUSINESS
+            else -> ChatNotificationFilter.PKG_WHATSAPP
+        }
+        _newChatState.value = NewChatState(selectedPackage = defaultPkg)
+    }
+
+    fun updateNewChatPhone(raw: String) {
+        val current = _newChatState.value
+        val keepContact = if (current.pickedContactName != null) {
+            val prevNorm = WhatsAppLaunchHelper.normalizePhoneForWhatsApp(current.phoneInput)
+            val newNorm = WhatsAppLaunchHelper.normalizePhoneForWhatsApp(raw)
+            prevNorm != null && prevNorm == newNorm
+        } else {
+            false
+        }
+        _newChatState.value = current.copy(
+            phoneInput = raw,
+            pickedContactName = if (keepContact) current.pickedContactName else null
+        )
+    }
+
+    fun setNewChatPickedContact(name: String, rawPhone: String) {
+        val normalized = WhatsAppLaunchHelper.normalizePhoneForWhatsApp(rawPhone) ?: rawPhone.trim()
+        _newChatState.value = _newChatState.value.copy(
+            phoneInput = normalized,
+            pickedContactName = name.trim().ifBlank { null }
+        )
+    }
+
+    fun clearNewChatPickedContact() {
+        _newChatState.value = _newChatState.value.copy(pickedContactName = null)
+    }
+
+    fun updateNewChatPackage(packageName: String) {
+        _newChatState.value = _newChatState.value.copy(selectedPackage = packageName)
+    }
+
+    fun updateNewChatText(newText: String) {
+        val current = _newChatState.value
+        _newChatState.value = current.copy(
+            composer = current.composer.copy(
+                text = newText,
+                aiError = null
+            )
+        )
+    }
+
+    fun restoreNewChatOriginalText() {
+        val current = _newChatState.value
+        val original = current.composer.originalTextBeforeAi ?: return
+        _newChatState.value = current.copy(
+            composer = current.composer.copy(
+                text = original,
+                hasAiDraftApplied = false,
+                originalTextBeforeAi = null,
+                lastAiLabel = null,
+                lastAiProviderLabel = null,
+                usedBackupKey = false,
+                aiError = null
+            )
+        )
+    }
+
+    fun regenerateNewChatAi() {
+        val composer = _newChatState.value.composer
+        val lastAction = composer.lastAiAction ?: return
+        val baseInput = composer.originalTextBeforeAi ?: composer.text
+        executeNewChatAiAction(action = lastAction, inputOverride = baseInput, keepOriginal = true)
+    }
+
+    fun runNewChatAiAction(action: AiWritingAction) {
+        executeNewChatAiAction(action = action, inputOverride = null, keepOriginal = false)
+    }
+
+    private fun executeNewChatAiAction(
+        action: AiWritingAction,
+        inputOverride: String?,
+        keepOriginal: Boolean
+    ) {
+        val currentSettings = settings.value
+        if (!currentSettings.hasAnyApiConfigured) {
+            _toastMessage.value = "Atur API Key terlebih dulu di Pengaturan."
+            return
+        }
+
+        val currentState = _newChatState.value
+        val currentComposer = currentState.composer
+        val sourceText = inputOverride ?: currentComposer.text
+
+        if (action.requiresComposerText && sourceText.isBlank()) {
+            _toastMessage.value = "Ketik poin atau pesan terlebih dulu di kolom ketik untuk memakai aksi ini."
+            return
+        }
+
+        val savedOriginal = when {
+            keepOriginal -> currentComposer.originalTextBeforeAi ?: sourceText
+            currentComposer.hasAiDraftApplied && currentComposer.originalTextBeforeAi != null ->
+                currentComposer.originalTextBeforeAi
+            else -> currentComposer.text
+        }
+
+        _newChatState.value = currentState.copy(
+            composer = currentComposer.copy(
+                isGeneratingAi = true,
+                aiError = null,
+                lastAiAction = action,
+                originalTextBeforeAi = savedOriginal
+            )
+        )
+
+        val recipientName = currentState.pickedContactName.orEmpty()
+        viewModelScope.launch {
+            val result = aiAssistantService.runAction(
+                action = action,
+                settings = currentSettings,
+                recentMessages = emptyList(),
+                composerText = sourceText,
+                contactName = recipientName
+            )
+            result.onSuccess { outcome ->
+                val latest = _newChatState.value
+                _newChatState.value = latest.copy(
+                    composer = latest.composer.copy(
+                        text = outcome.text,
+                        isGeneratingAi = false,
+                        aiError = null,
+                        lastAiAction = action,
+                        lastAiLabel = action.displayLabel,
+                        lastAiProviderLabel = if (outcome.usedBackup) {
+                            "${outcome.provider.shortName} (Cadangan)"
+                        } else {
+                            outcome.provider.shortName
+                        },
+                        usedBackupKey = outcome.usedBackup,
+                        originalTextBeforeAi = savedOriginal,
+                        hasAiDraftApplied = true
+                    )
+                )
+            }.onFailure { error ->
+                val msg = error.message ?: "Gagal menghubungi AI."
+                val latest = _newChatState.value
+                _newChatState.value = latest.copy(
+                    composer = latest.composer.copy(
+                        isGeneratingAi = false,
+                        aiError = msg
+                    )
+                )
+                _toastMessage.value = msg
+            }
+        }
+    }
+
+    fun openNewChatInWhatsApp() {
+        val target = _newChatState.value
+        val digits = WhatsAppLaunchHelper.normalizePhoneForWhatsApp(target.phoneInput)
+        if (digits == null) {
+            _toastMessage.value = "Masukkan nomor telepon yang valid (8–15 digit)."
+            return
+        }
+        val context = getApplication<Application>()
+        val opened = WhatsAppLaunchHelper.openWhatsApp(
+            context = context,
+            packageName = target.selectedPackage,
+            phoneNumber = digits,
+            text = target.composer.text
+        )
+        val appName = ChatNotificationFilter.appLabelFor(target.selectedPackage)
+        // Jangan tandai sebagai terkirim di Room.
+        _toastMessage.value = if (opened) {
+            "Membuka $appName dengan nomor +$digits."
+        } else {
+            "Aplikasi $appName tidak ditemukan."
+        }
+    }
+
+    fun showInfoMessage(message: String) {
+        _toastMessage.value = message
+    }
+
+    fun consumeToast() {
+        _toastMessage.value = null
+    }
+}
