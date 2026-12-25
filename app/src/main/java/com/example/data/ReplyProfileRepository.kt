@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
 import java.io.File
+import java.security.MessageDigest
 
 /**
  * Repositori lokal profil balasan (.md):
@@ -36,7 +37,7 @@ class ReplyProfileRepository(
 
     init {
         ensureDirectory()
-        seedBuiltInProfilesIfNeeded()
+        syncBuiltInProfilesIfUnedited()
         _contactSelections.value = loadContactSelections()
         reloadProfiles()
     }
@@ -47,28 +48,72 @@ class ReplyProfileRepository(
         }
     }
 
-    private fun seedBuiltInProfilesIfNeeded() {
-        if (prefs.getBoolean(KEY_BUILT_IN_SEEDED, false)) return
-        val builtInNames = BUILT_IN_FILES
+    private fun syncBuiltInProfilesIfUnedited() {
+        val wasSeededBefore = prefs.getBoolean(KEY_BUILT_IN_SEEDED, false)
         val seededSet = HashSet(prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty())
-        builtInNames.forEach { fileName ->
+        val modifiedSet = HashSet(prefs.getStringSet(KEY_MODIFIED_BUILTIN_IDS, emptySet()).orEmpty())
+        val editor = prefs.edit()
+
+        BUILT_IN_FILES.forEach { fileName ->
+            val id = fileName.removeSuffix(".md")
+            if (id in modifiedSet) return@forEach
+
             runCatching {
-                val raw = context.assets.open("profil/$fileName").bufferedReader(Charsets.UTF_8).use {
+                val rawAsset = context.assets.open("profil/$fileName").bufferedReader(Charsets.UTF_8).use {
                     it.readText()
                 }
-                val parsed = ReplyProfileParser.parse(raw)
-                if (parsed is ReplyProfileParseResult.Success) {
-                    val target = File(profilesDir, fileName)
-                    if (!target.exists()) {
-                        target.writeText(parsed.profile.rawMarkdown, Charsets.UTF_8)
+                val parsed = ReplyProfileParser.parse(rawAsset)
+                if (parsed !is ReplyProfileParseResult.Success) return@runCatching
+
+                val target = File(profilesDir, fileName)
+                val newHash = sha256(parsed.profile.rawMarkdown.trim())
+
+                if (!target.exists()) {
+                    // Jika sebelumnya sudah pernah di-seed tapi file tidak ada (pernah dihapus pengguna), jangan buat ulang
+                    if (wasSeededBefore && id in seededSet) {
+                        modifiedSet.add(id)
+                        return@runCatching
                     }
-                    seededSet.add(fileName.removeSuffix(".md"))
+                    target.writeText(parsed.profile.rawMarkdown, Charsets.UTF_8)
+                    seededSet.add(id)
+                    editor.putString(KEY_SEEDED_HASH_PREFIX + id, newHash)
+                } else {
+                    val existingNormalized = target.readText(Charsets.UTF_8)
+                        .replace("\r\n", "\n")
+                        .replace("\r", "\n")
+                        .trim()
+                    val existingHash = sha256(existingNormalized)
+
+                    if (existingHash == newHash) {
+                        seededSet.add(id)
+                        editor.putString(KEY_SEEDED_HASH_PREFIX + id, newHash)
+                        return@runCatching
+                    }
+
+                    val lastSeededHash = prefs.getString(KEY_SEEDED_HASH_PREFIX + id, null)
+                    val isUnedited = if (lastSeededHash != null) {
+                        existingHash == lastSeededHash
+                    } else {
+                        // Perangkat terpasang dari versi sebelum pelacakan hash: cek kecocokan dengan isi bawaan v1
+                        existingHash == LEGACY_KERJA_V1_HASH
+                    }
+
+                    if (isUnedited) {
+                        target.writeText(parsed.profile.rawMarkdown, Charsets.UTF_8)
+                        seededSet.add(id)
+                        editor.putString(KEY_SEEDED_HASH_PREFIX + id, newHash)
+                    } else {
+                        // Sudah pernah diubah pengguna; tandai agar tidak pernah ditimpa
+                        modifiedSet.add(id)
+                    }
                 }
             }
         }
-        prefs.edit()
+
+        editor
             .putBoolean(KEY_BUILT_IN_SEEDED, true)
             .putStringSet(KEY_BUILT_IN_IDS, seededSet)
+            .putStringSet(KEY_MODIFIED_BUILTIN_IDS, modifiedSet)
             .apply()
     }
 
@@ -202,6 +247,8 @@ class ReplyProfileRepository(
         }
 
         val syncedIds = HashSet(prefs.getStringSet(KEY_SYNCED_IDS, emptySet()).orEmpty())
+        val modifiedBuiltIns = HashSet(prefs.getStringSet(KEY_MODIFIED_BUILTIN_IDS, emptySet()).orEmpty())
+        val builtInIds = prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty()
         var writtenCount = 0
         for ((safeId, markdown) in validEntries) {
             val targetFile = File(profilesDir, "$safeId.md")
@@ -215,6 +262,9 @@ class ReplyProfileRepository(
             runCatching {
                 targetFile.writeText(markdown, Charsets.UTF_8)
                 syncedIds.add(safeId)
+                if (safeId in builtInIds) {
+                    modifiedBuiltIns.add(safeId)
+                }
                 writtenCount++
             }.onFailure { err ->
                 skippedInvalid.add("$safeId.md: ${err.message ?: "gagal menulis file"}")
@@ -227,7 +277,10 @@ class ReplyProfileRepository(
             )
         }
 
-        prefs.edit().putStringSet(KEY_SYNCED_IDS, syncedIds).apply()
+        prefs.edit()
+            .putStringSet(KEY_SYNCED_IDS, syncedIds)
+            .putStringSet(KEY_MODIFIED_BUILTIN_IDS, modifiedBuiltIns)
+            .apply()
         reloadProfiles()
 
         return Result.success(
@@ -279,6 +332,15 @@ class ReplyProfileRepository(
             )
         }
 
+        val cleanId = profileId.removeSuffix(".md")
+        val builtInIds = prefs.getStringSet(KEY_BUILT_IN_IDS, emptySet()).orEmpty()
+        if (cleanId in builtInIds) {
+            val modified = HashSet(prefs.getStringSet(KEY_MODIFIED_BUILTIN_IDS, emptySet()).orEmpty())
+            if (modified.add(cleanId)) {
+                prefs.edit().putStringSet(KEY_MODIFIED_BUILTIN_IDS, modified).apply()
+            }
+        }
+
         reloadProfiles()
         val updated = _profiles.value.firstOrNull { it.id == profileId }
             ?: return Result.failure(IllegalStateException("Gagal memuat ulang profil setelah disimpan."))
@@ -311,10 +373,13 @@ class ReplyProfileRepository(
             builtIn.remove(profileId)
             val synced = HashSet(prefs.getStringSet(KEY_SYNCED_IDS, emptySet()).orEmpty())
             synced.remove(profileId)
+            val modified = HashSet(prefs.getStringSet(KEY_MODIFIED_BUILTIN_IDS, emptySet()).orEmpty())
+            modified.add(profileId)
             prefs.edit()
                 .putStringSet(KEY_DISABLED_IDS, disabled)
                 .putStringSet(KEY_BUILT_IN_IDS, builtIn)
                 .putStringSet(KEY_SYNCED_IDS, synced)
+                .putStringSet(KEY_MODIFIED_BUILTIN_IDS, modified)
                 .apply()
 
             // Kembalikan kontak yang memakai profil terhapus ke mode Otomatis
@@ -404,6 +469,8 @@ class ReplyProfileRepository(
         private const val PREFS_NAME = "asistenchat_reply_profiles"
         private const val KEY_BUILT_IN_SEEDED = "builtin_seeded_v1"
         private const val KEY_BUILT_IN_IDS = "builtin_profile_ids"
+        private const val KEY_MODIFIED_BUILTIN_IDS = "modified_builtin_profile_ids"
+        private const val KEY_SEEDED_HASH_PREFIX = "builtin_seeded_hash_"
         private const val KEY_SYNCED_IDS = "synced_profile_ids"
         private const val KEY_DISABLED_IDS = "disabled_profile_ids"
         private const val KEY_CONTACT_SELECTIONS = "contact_profile_selections_json"
@@ -412,5 +479,33 @@ class ReplyProfileRepository(
         private const val KEY_GITHUB_LAST_SUMMARY = "github_sync_last_summary"
         private const val KEY_GITHUB_LAST_TIME = "github_sync_last_time"
         private val BUILT_IN_FILES = listOf("kerja.md", "obrolan-santai.md")
+
+        private val LEGACY_KERJA_V1_MARKDOWN = """
+            ---
+            name: Kerja
+            pemicu: rapat, meeting, jadwal, deadline, laporan, proyek, kantor, revisi, klien, presentasi
+            ---
+
+            # Gaya
+            - Gunakan bahasa Indonesia profesional, sopan, hangat, dan ringkas.
+            - Sampaikan inti pesan dengan jelas tanpa bertele-tele.
+            - Hindari singkatan berlebihan atau bahasa terlalu santai.
+
+            # Pertanyaan
+            1. Bagaimana status atau jawaban utamanya? | Bisa; Perlu dicek dulu; Belum bisa
+            2. Ada informasi waktu atau tindak lanjut yang pasti? | Hari ini; Besok; Nanti saya kabari
+
+            # Aturan
+            - Jangan menjanjikan tanggal, angka, harga, atau hasil yang belum dikonfirmasi pengguna.
+            - Jangan mengarang alasan atau fakta yang tidak ada di pesan.
+            - Akhiri dengan kalimat penutup yang sopan dan profesional.
+        """.trimIndent().trim()
+
+        private val LEGACY_KERJA_V1_HASH: String by lazy { sha256(LEGACY_KERJA_V1_MARKDOWN) }
+
+        private fun sha256(text: String): String {
+            val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))
+            return digest.joinToString("") { "%02x".format(it) }
+        }
     }
 }
