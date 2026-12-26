@@ -370,9 +370,13 @@ fun ProfileQuestionSheet(
             } else {
                 // Satu pertanyaan per langkah dengan animasi transisi ringan
                 AnimatedContent(
-                    targetState = wizardState.currentStepIndex,
+                    targetState = Triple(
+                        wizardState.activeBranchName,
+                        wizardState.currentStepIndex,
+                        currentQuestion.text
+                    ),
                     transitionSpec = {
-                        val forward = targetState >= initialState
+                        val forward = targetState.second >= initialState.second
                         (slideInHorizontally(animationSpec = tween(180)) { width ->
                             if (forward) width / 4 else -width / 4
                         } + fadeIn(tween(180))) togetherWith
@@ -381,12 +385,13 @@ fun ProfileQuestionSheet(
                             } + fadeOut(tween(140)))
                     },
                     label = "wizard_step_content"
-                ) { stepIdx ->
+                ) { (_, stepIdx, _) ->
                     val stepQuestion = wizardState.steps.getOrNull(stepIdx) ?: currentQuestion
                     val savedValue = wizardState.answers[stepQuestion.number].orEmpty()
                     val hasUncheckedOption = ReplyProfileMatcher.isStatusQuestion(stepQuestion) &&
-                        stepQuestion.options.any {
-                            ReplyProfileMatcher.isUncheckedStatusAnswer(stepQuestion, it)
+                        stepQuestion.options.any { opt ->
+                            ReplyProfileMatcher.isUncheckedStatusAnswer(stepQuestion, opt) &&
+                                profile.findBranchKey(opt) == null
                         }
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {

@@ -16,6 +16,7 @@ import com.example.model.AiWritingAction
 import com.example.model.AppSettings
 import com.example.model.DeliveryStatus
 import com.example.model.ProfileMatchResult
+import com.example.model.ProfileQuestion
 import com.example.model.ReplyProfile
 import com.example.service.ChatNotificationFilter
 import com.example.service.WhatsAppLaunchHelper
@@ -68,7 +69,8 @@ data class ComposerState(
     val lastRequestedDualDraft: Boolean = false,
     val sendFailedMessage: String? = null,
     val sendFailedRecipientName: String? = null,
-    val sendFailedText: String? = null
+    val sendFailedText: String? = null,
+    val lastWizardQuestions: List<ProfileQuestion> = emptyList()
 )
 
 data class GitHubProfileSyncUiState(
@@ -313,7 +315,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             complexAnalysis = current.lastComplexAnalysis,
             requestAnswers = current.lastRequestAnswers,
             conflictSolutions = current.lastConflictSolutions,
-            requestDualDraft = current.lastRequestedDualDraft
+            requestDualDraft = current.lastRequestedDualDraft,
+            wizardQuestions = current.lastWizardQuestions
         )
     }
 
@@ -397,7 +400,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             profile = profile,
             action = action,
             analysis = analysis,
-            showComplexInitially = showComplexInitially
+            showComplexInitially = showComplexInitially,
+            recentMessages = activeMessages.value.takeLast(10)
         )
     }
 
@@ -491,7 +495,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         complexAnalysis: com.example.model.ComplexMessageAnalysis? = null,
         requestAnswers: Map<Int, String> = emptyMap(),
         conflictSolutions: Map<Int, String> = emptyMap(),
-        requestDualDraft: Boolean = false
+        requestDualDraft: Boolean = false,
+        wizardQuestions: List<ProfileQuestion> = emptyList()
     ) {
         val thread = activeThread.value ?: return
         val currentSettings = settings.value
@@ -532,7 +537,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastComplexAnalysis = complexAnalysis,
             lastRequestAnswers = requestAnswers,
             lastConflictSolutions = conflictSolutions,
-            lastRequestedDualDraft = requestDualDraft
+            lastRequestedDualDraft = requestDualDraft,
+            lastWizardQuestions = wizardQuestions
         )
 
         viewModelScope.launch {
@@ -548,7 +554,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 complexAnalysis = complexAnalysis,
                 requestAnswers = requestAnswers,
                 conflictSolutions = conflictSolutions,
-                requestDualDraft = requestDualDraft
+                requestDualDraft = requestDualDraft,
+                wizardQuestions = wizardQuestions
             )
             result.onSuccess { outcome ->
                 val label = if (activeProfile != null) {
@@ -578,7 +585,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lastComplexAnalysis = complexAnalysis,
                     lastRequestAnswers = requestAnswers,
                     lastConflictSolutions = conflictSolutions,
-                    lastRequestedDualDraft = requestDualDraft
+                    lastRequestedDualDraft = requestDualDraft,
+                    lastWizardQuestions = wizardQuestions
                 )
             }.onFailure { error ->
                 val msg = error.message ?: "Gagal menghubungi AI."

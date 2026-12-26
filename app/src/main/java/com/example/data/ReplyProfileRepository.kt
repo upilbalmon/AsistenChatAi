@@ -144,7 +144,8 @@ class ReplyProfileRepository(
                     isBuiltIn = id in builtInIds,
                     isEnabled = id !in disabledIds,
                     dualDraft = parsed.dualDraft,
-                    isSyncedFromGitHub = id in syncedIds
+                    isSyncedFromGitHub = id in syncedIds,
+                    branches = parsed.branches
                 )
             }
             .orEmpty()
@@ -210,7 +211,8 @@ class ReplyProfileRepository(
                 isBuiltIn = false,
                 isEnabled = true,
                 dualDraft = parsed.dualDraft,
-                isSyncedFromGitHub = false
+                isSyncedFromGitHub = false,
+                branches = parsed.branches
             )
         return Result.success(saved)
     }

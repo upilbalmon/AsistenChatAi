@@ -283,8 +283,13 @@ fun ReplyProfilesCard(
                                             )
                                         }
                                     }
+                                    val branchSuffix = if (profile.branches.isNotEmpty()) {
+                                        " · ${profile.branches.size} jalur"
+                                    } else {
+                                        ""
+                                    }
                                     Text(
-                                        text = "${profile.fileName} · ${profile.questions.size} pertanyaan",
+                                        text = "${profile.fileName} · ${profile.questions.size} pertanyaan$branchSuffix",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

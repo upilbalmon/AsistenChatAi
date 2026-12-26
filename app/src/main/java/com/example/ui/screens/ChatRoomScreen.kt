@@ -77,6 +77,7 @@ import com.example.model.ComplexMessageAnalysis
 import com.example.model.ConstraintConflict
 import com.example.model.DeliveryStatus
 import com.example.model.ProfileMatchResult
+import com.example.model.ProfileQuestion
 import com.example.model.ProfileQuestionAnalysis
 import com.example.model.ProfileWizardState
 import com.example.model.ProfileWizardSubmission
@@ -100,7 +101,8 @@ private data class PendingDraftPayload(
     val complexAnalysis: ComplexMessageAnalysis?,
     val requestAnswers: Map<Int, String>,
     val conflicts: List<ConstraintConflict>,
-    val wantDualDraft: Boolean
+    val wantDualDraft: Boolean,
+    val wizardQuestions: List<ProfileQuestion> = emptyList()
 )
 
 @Composable
@@ -145,7 +147,8 @@ fun ChatRoomScreen(
         complexAnalysis: ComplexMessageAnalysis?,
         requestAnswers: Map<Int, String>,
         conflictSolutions: Map<Int, String>,
-        wantDualDraft: Boolean
+        wantDualDraft: Boolean,
+        wizardQuestions: List<ProfileQuestion>
     ) -> Unit,
     onRegenerateAi: () -> Unit,
     onRestoreOriginalText: () -> Unit,
@@ -198,7 +201,16 @@ fun ChatRoomScreen(
     }
 
     fun runSimpleAi(action: AiWritingAction, profile: ReplyProfile?) {
-        onRunAiAction(action, profile, emptyMap(), null, emptyMap(), emptyMap(), profile?.dualDraft == true && action == AiWritingAction.GenerateReply)
+        onRunAiAction(
+            action,
+            profile,
+            emptyMap(),
+            null,
+            emptyMap(),
+            emptyMap(),
+            profile?.dualDraft == true && action == AiWritingAction.GenerateReply,
+            emptyList()
+        )
     }
 
     fun proceedWithProfile(action: AiWritingAction, profile: ReplyProfile?) {
@@ -212,6 +224,7 @@ fun ChatRoomScreen(
         val shouldOpenSheet = action == AiWritingAction.GenerateReply && (
             analysis.unanswered.isNotEmpty() ||
                 analysis.skippedAlreadyAnswered.isNotEmpty() ||
+                profile.branches.isNotEmpty() ||
                 profile.dualDraft ||
                 looksComplex
             )
@@ -246,7 +259,8 @@ fun ChatRoomScreen(
                         complexAnalysis = complexAnalysis,
                         requestAnswers = submission.requestAnswers,
                         conflicts = conflicts,
-                        wantDualDraft = submission.wantDualDraft
+                        wantDualDraft = submission.wantDualDraft,
+                        wizardQuestions = submission.wizardQuestions
                     )
                 } else {
                     pendingActionAfterProfile = null
@@ -257,7 +271,8 @@ fun ChatRoomScreen(
                         complexAnalysis,
                         submission.requestAnswers,
                         emptyMap(),
-                        submission.wantDualDraft
+                        submission.wantDualDraft,
+                        submission.wizardQuestions
                     )
                 }
             }
@@ -270,7 +285,8 @@ fun ChatRoomScreen(
                 complexAnalysis,
                 submission.requestAnswers,
                 emptyMap(),
-                submission.wantDualDraft
+                submission.wantDualDraft,
+                submission.wizardQuestions
             )
         }
     }
@@ -425,7 +441,8 @@ fun ChatRoomScreen(
                     conflictData.complexAnalysis,
                     conflictData.requestAnswers,
                     solutions,
-                    conflictData.wantDualDraft
+                    conflictData.wantDualDraft,
+                    conflictData.wizardQuestions
                 )
             },
             onDismiss = {

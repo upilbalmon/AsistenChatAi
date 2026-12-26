@@ -9,6 +9,7 @@ import com.example.model.ComplexMessageAnalysis
 import com.example.model.ConstraintConflict
 import com.example.model.DualDrafts
 import com.example.model.ExtractedRequestItem
+import com.example.model.ProfileQuestion
 import com.example.model.ReplyProfile
 import org.json.JSONArray
 import org.json.JSONObject
@@ -40,7 +41,8 @@ class AiAssistantService(
         complexAnalysis: ComplexMessageAnalysis? = null,
         requestAnswers: Map<Int, String> = emptyMap(),
         conflictSolutions: Map<Int, String> = emptyMap(),
-        requestDualDraft: Boolean = false
+        requestDualDraft: Boolean = false,
+        wizardQuestions: List<ProfileQuestion> = emptyList()
     ): Result<AiDraftOutcome> {
         val endpoints = buildEndpoints(settings)
         if (endpoints.isEmpty()) {
@@ -65,7 +67,8 @@ class AiAssistantService(
             profileAnswers = profileAnswers,
             complexAnalysis = complexAnalysis,
             requestAnswers = requestAnswers,
-            conflictSolutions = conflictSolutions
+            conflictSolutions = conflictSolutions,
+            wizardQuestions = wizardQuestions
         )
 
         var lastError: Throwable? = null
@@ -339,7 +342,8 @@ class AiAssistantService(
             profileAnswers: Map<Int, String> = emptyMap(),
             complexAnalysis: ComplexMessageAnalysis? = null,
             requestAnswers: Map<Int, String> = emptyMap(),
-            conflictSolutions: Map<Int, String> = emptyMap()
+            conflictSolutions: Map<Int, String> = emptyMap(),
+            wizardQuestions: List<ProfileQuestion> = emptyList()
         ): String {
             val contextBlock = if (contextMessages.isEmpty()) {
                 "(Belum ada riwayat pesan.)"
@@ -353,13 +357,16 @@ class AiAssistantService(
             val answersBlock = if (profileAnswers.isNotEmpty()) {
                 val handledNumbers = mutableSetOf<Int>()
                 val answeredLines = mutableListOf<String>()
-                if (activeProfile != null) {
-                    for (q in activeProfile.questions) {
-                        val ans = profileAnswers[q.number]?.trim().orEmpty()
-                        if (ans.isNotEmpty()) {
-                            handledNumbers.add(q.number)
-                            answeredLines.add("- ${q.text}: $ans")
-                        }
+                val questionSource = if (wizardQuestions.isNotEmpty()) {
+                    wizardQuestions
+                } else {
+                    activeProfile?.questions.orEmpty()
+                }
+                for (q in questionSource) {
+                    val ans = profileAnswers[q.number]?.trim().orEmpty()
+                    if (ans.isNotEmpty()) {
+                        handledNumbers.add(q.number)
+                        answeredLines.add("- ${q.text}: $ans")
                     }
                 }
                 // Sertakan juga jawaban wizard lain jika kuncinya tidak ada di activeProfile.questions

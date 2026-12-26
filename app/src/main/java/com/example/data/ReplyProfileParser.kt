@@ -20,6 +20,7 @@ object ReplyProfileParser {
 
     private val QUESTION_REGEX = Regex("^(\\d+)\\.\\s+(.+)$")
     private val HEADING_REGEX = Regex("^#\\s+(.+)$")
+    private val BRANCH_HEADING_REGEX = Regex("^jalur\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
     private val FORBIDDEN_FRONT_MATTER_KEYS = setOf(
         "api_key",
         "apikey",
@@ -127,18 +128,42 @@ object ReplyProfileParser {
             .filter { it.isNotEmpty() }
             .distinct()
 
-        // Parsing bagian # Gaya, # Pertanyaan, # Aturan
+        // Parsing bagian # Gaya, # Pertanyaan, # Aturan, serta # Jalur: <pilihan>
         val sections = linkedMapOf<String, MutableList<String>>()
-        var currentSection: String? = null
+        val branchSections = linkedMapOf<String, MutableList<String>>()
+        var currentStandardSection: String? = null
+        var currentBranchName: String? = null
 
         for (line in bodyLines) {
             val headingMatch = HEADING_REGEX.matchEntire(line.trim())
             if (headingMatch != null) {
-                val heading = headingMatch.groupValues[1].trim().lowercase()
-                currentSection = heading
-                sections.getOrPut(heading) { mutableListOf() }
-            } else if (currentSection != null) {
-                sections.getValue(currentSection).add(line)
+                val rawHeading = headingMatch.groupValues[1].trim()
+                val branchMatch = BRANCH_HEADING_REGEX.matchEntire(rawHeading)
+                if (branchMatch != null) {
+                    val branchName = branchMatch.groupValues[1].trim()
+                    if (branchName.isEmpty()) {
+                        return ReplyProfileParseResult.Error(
+                            "Nama jalur setelah '# Jalur:' tidak boleh kosong."
+                        )
+                    }
+                    if (branchSections.keys.any { it.equals(branchName, ignoreCase = true) }) {
+                        return ReplyProfileParseResult.Error(
+                            "Jalur '$branchName' ditulis lebih dari satu kali."
+                        )
+                    }
+                    currentBranchName = branchName
+                    currentStandardSection = null
+                    branchSections[branchName] = mutableListOf()
+                } else {
+                    val heading = rawHeading.lowercase()
+                    currentStandardSection = heading
+                    currentBranchName = null
+                    sections.getOrPut(heading) { mutableListOf() }
+                }
+            } else if (currentBranchName != null) {
+                branchSections.getValue(currentBranchName).add(line)
+            } else if (currentStandardSection != null) {
+                sections.getValue(currentStandardSection).add(line)
             }
         }
 
@@ -159,21 +184,69 @@ object ReplyProfileParser {
             return ReplyProfileParseResult.Error("Bagian '# Aturan' tidak boleh kosong.")
         }
 
+        val questions = parseQuestionSection(questionLines, branchLabel = null)
+            .getOrElse { return ReplyProfileParseResult.Error(it.message ?: "Format pertanyaan tidak valid.") }
+
+        val branches = linkedMapOf<String, List<ProfileQuestion>>()
+        if (branchSections.isNotEmpty()) {
+            val firstOptions = questions.firstOrNull()?.options.orEmpty()
+            if (questions.isEmpty() || firstOptions.isEmpty()) {
+                return ReplyProfileParseResult.Error(
+                    "Bagian '# Pertanyaan' harus memiliki pertanyaan pertama dengan pilihan untuk memakai '# Jalur:'."
+                )
+            }
+            for ((rawBranchName, branchLines) in branchSections) {
+                val matchingOption = firstOptions.firstOrNull {
+                    it.trim().equals(rawBranchName.trim(), ignoreCase = true)
+                } ?: return ReplyProfileParseResult.Error(
+                    "Nama jalur '$rawBranchName' harus sama dengan salah satu pilihan di pertanyaan pertama."
+                )
+                val branchQuestions = parseQuestionSection(branchLines, branchLabel = matchingOption)
+                    .getOrElse { return ReplyProfileParseResult.Error(it.message ?: "Format pertanyaan jalur tidak valid.") }
+                branches[matchingOption] = branchQuestions
+            }
+        }
+
+        return ReplyProfileParseResult.Success(
+            ParsedReplyProfile(
+                name = cleanName,
+                triggers = cleanTriggers,
+                styleText = styleText,
+                questions = questions,
+                rulesText = rulesText,
+                rawMarkdown = normalized.trim() + "\n",
+                dualDraft = dualDraft,
+                branches = branches
+            )
+        )
+    }
+
+    private fun parseQuestionSection(
+        lines: List<String>,
+        branchLabel: String?
+    ): Result<List<ProfileQuestion>> {
         val questions = mutableListOf<ProfileQuestion>()
-        for (rawLine in questionLines) {
+        val scope = if (branchLabel != null) " pada jalur '$branchLabel'" else ""
+        for (rawLine in lines) {
             val trimmed = rawLine.trim()
             if (trimmed.isEmpty()) continue
             val match = QUESTION_REGEX.matchEntire(trimmed)
-                ?: return ReplyProfileParseResult.Error(
-                    "Format pertanyaan tidak valid: '$trimmed'. Gunakan 'nomor. teks | pilihan; pilihan'."
+                ?: return Result.failure(
+                    IllegalArgumentException(
+                        "Format pertanyaan tidak valid$scope: '$trimmed'. Gunakan 'nomor. teks | pilihan; pilihan'."
+                    )
                 )
             val number = match.groupValues[1].toIntOrNull()
-                ?: return ReplyProfileParseResult.Error("Nomor pertanyaan tidak valid: '$trimmed'.")
+                ?: return Result.failure(
+                    IllegalArgumentException("Nomor pertanyaan tidak valid$scope: '$trimmed'.")
+                )
             val remainder = match.groupValues[2].trim()
             val parts = remainder.split("|", limit = 2)
             val questionText = parts[0].trim()
             if (questionText.isEmpty()) {
-                return ReplyProfileParseResult.Error("Teks pertanyaan nomor $number tidak boleh kosong.")
+                return Result.failure(
+                    IllegalArgumentException("Teks pertanyaan nomor $number$scope tidak boleh kosong.")
+                )
             }
             val options = if (parts.size == 2) {
                 parts[1].split(";")
@@ -191,18 +264,7 @@ object ReplyProfileParser {
                 )
             )
         }
-
-        return ReplyProfileParseResult.Success(
-            ParsedReplyProfile(
-                name = cleanName,
-                triggers = cleanTriggers,
-                styleText = styleText,
-                questions = questions,
-                rulesText = rulesText,
-                rawMarkdown = normalized.trim() + "\n",
-                dualDraft = dualDraft
-            )
-        )
+        return Result.success(questions)
     }
 
     fun slugify(raw: String): String {
@@ -312,20 +374,35 @@ object ReplyProfileMatcher {
         profile: ReplyProfile,
         recentMessages: List<ChatMessageEntity>
     ): ProfileQuestionAnalysis {
-        if (profile.questions.isEmpty()) {
+        return analyzeQuestionList(
+            questions = profile.questions,
+            recentMessages = recentMessages,
+            maxQuestions = MAX_WIZARD_STEPS,
+            preserveFirstQuestion = profile.branches.isNotEmpty()
+        )
+    }
+
+    fun analyzeQuestionList(
+        questions: List<ProfileQuestion>,
+        recentMessages: List<ChatMessageEntity>,
+        maxQuestions: Int = MAX_WIZARD_STEPS,
+        preserveFirstQuestion: Boolean = false
+    ): ProfileQuestionAnalysis {
+        if (questions.isEmpty() || maxQuestions <= 0) {
             return ProfileQuestionAnalysis(emptyList(), emptyList())
         }
         val window = recentMessages.takeLast(10)
         val outgoingText = window.filter { it.isOutgoing }.joinToString(" ") { it.text }.lowercase()
         val allText = window.joinToString(" ") { it.text }.lowercase()
 
-        // Ikuti urutan "# Pertanyaan" di file profil, maksimal 5 langkah wizard
-        val orderedLimited = profile.questions.take(MAX_WIZARD_STEPS)
+        // Ikuti urutan pertanyaan di file profil, maksimal sesuai batas langkah wizard
+        val orderedLimited = questions.take(maxQuestions)
         val unanswered = mutableListOf<ProfileQuestion>()
         val skipped = mutableListOf<ProfileQuestion>()
 
-        for (question in orderedLimited) {
-            if (isQuestionAnsweredInChat(question, outgoingText, allText)) {
+        orderedLimited.forEachIndexed { index, question ->
+            val mustAskFirst = preserveFirstQuestion && index == 0
+            if (!mustAskFirst && isQuestionAnsweredInChat(question, outgoingText, allText)) {
                 skipped.add(question)
             } else {
                 unanswered.add(question)

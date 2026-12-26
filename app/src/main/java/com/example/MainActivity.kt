@@ -227,7 +227,7 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                     },
                                     onComposerTextChange = viewModel::updateComposerText,
                                     onClearComposer = viewModel::clearComposerText,
-                                    onRunAiAction = { action, profile, profileAnswers, complexAnalysis, requestAnswers, conflictSolutions, wantDualDraft ->
+                                    onRunAiAction = { action, profile, profileAnswers, complexAnalysis, requestAnswers, conflictSolutions, wantDualDraft, wizardQuestions ->
                                         viewModel.runAiAction(
                                             action = action,
                                             activeProfile = profile,
@@ -235,7 +235,8 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                             complexAnalysis = complexAnalysis,
                                             requestAnswers = requestAnswers,
                                             conflictSolutions = conflictSolutions,
-                                            requestDualDraft = wantDualDraft
+                                            requestDualDraft = wantDualDraft,
+                                            wizardQuestions = wizardQuestions
                                         )
                                     },
                                     onRegenerateAi = viewModel::regenerateLastAiAction,

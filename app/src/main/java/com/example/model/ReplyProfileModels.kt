@@ -18,8 +18,20 @@ data class ReplyProfile(
     val isBuiltIn: Boolean = false,
     val isEnabled: Boolean = true,
     val dualDraft: Boolean = false,
-    val isSyncedFromGitHub: Boolean = false
-)
+    val isSyncedFromGitHub: Boolean = false,
+    val branches: Map<String, List<ProfileQuestion>> = emptyMap()
+) {
+    fun findBranchKey(optionText: String): String? {
+        val target = optionText.trim()
+        if (target.isEmpty()) return null
+        return branches.keys.firstOrNull { it.trim().equals(target, ignoreCase = true) }
+    }
+
+    fun findBranchQuestions(optionText: String): List<ProfileQuestion>? {
+        val key = findBranchKey(optionText) ?: return null
+        return branches[key]
+    }
+}
 
 data class ParsedReplyProfile(
     val name: String,
@@ -28,7 +40,8 @@ data class ParsedReplyProfile(
     val questions: List<ProfileQuestion>,
     val rulesText: String,
     val rawMarkdown: String,
-    val dualDraft: Boolean = false
+    val dualDraft: Boolean = false,
+    val branches: Map<String, List<ProfileQuestion>> = emptyMap()
 )
 
 sealed interface ReplyProfileParseResult {
