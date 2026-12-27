@@ -90,6 +90,9 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
     val activeContactProfileSelection by viewModel.activeContactProfileSelection.collectAsStateWithLifecycle()
     val activeContactGreeting by viewModel.activeContactGreeting.collectAsStateWithLifecycle()
     val activeHasExplicitGreeting by viewModel.activeHasExplicitGreeting.collectAsStateWithLifecycle()
+    val activeContactSalutation by viewModel.activeContactSalutation.collectAsStateWithLifecycle()
+    val activeHasIncomingSalam by viewModel.activeHasIncomingSalam.collectAsStateWithLifecycle()
+    val pendingSalutationConfirm by viewModel.pendingSalutationConfirm.collectAsStateWithLifecycle()
     val activeAutoProfileMatch by viewModel.activeAutoProfileMatch.collectAsStateWithLifecycle()
     val isAccessGranted by viewModel.isNotificationAccessGranted.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
@@ -207,10 +210,16 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                     autoProfileMatch = activeAutoProfileMatch,
                                     selectedGreeting = activeContactGreeting,
                                     hasExplicitGreeting = activeHasExplicitGreeting,
+                                    selectedSalutation = activeContactSalutation,
+                                    hasIncomingSalam = activeHasIncomingSalam,
+                                    pendingSalutationConfirm = pendingSalutationConfirm,
                                     complexAnalysisState = complexAnalysisState,
                                     wizardState = wizardState,
                                     onSelectContactProfile = viewModel::setActiveContactProfileSelection,
                                     onSelectContactGreeting = viewModel::setActiveContactGreeting,
+                                    onSelectContactSalutation = viewModel::selectActiveContactSalutation,
+                                    onConfirmSalutationRebuild = viewModel::confirmSalutationRebuild,
+                                    onDismissSalutationConfirm = viewModel::dismissSalutationConfirm,
                                     onOpenProfileWizard = viewModel::openProfileWizard,
                                     onWizardSelectOption = viewModel::wizardSelectOption,
                                     onWizardDraftInputChange = viewModel::updateWizardDraftInput,

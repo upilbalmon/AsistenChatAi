@@ -38,11 +38,15 @@ class ReplyProfileRepository(
     private val _contactGreetings = MutableStateFlow<Map<String, String>>(emptyMap())
     val contactGreetings: StateFlow<Map<String, String>> = _contactGreetings.asStateFlow()
 
+    private val _contactSalutations = MutableStateFlow<Map<String, String>>(emptyMap())
+    val contactSalutations: StateFlow<Map<String, String>> = _contactSalutations.asStateFlow()
+
     init {
         ensureDirectory()
         syncBuiltInProfilesIfUnedited()
         _contactSelections.value = loadContactMap(KEY_CONTACT_SELECTIONS)
         _contactGreetings.value = loadContactMap(KEY_CONTACT_GREETINGS)
+        _contactSalutations.value = loadContactMap(KEY_CONTACT_SALUTATIONS)
         reloadProfiles()
     }
 
@@ -435,12 +439,18 @@ class ReplyProfileRepository(
             updatedGreetings.remove(contactKey)
             saveContactGreetings(updatedGreetings)
         }
+        if (contactKey in _contactSalutations.value) {
+            val updatedSalutations = _contactSalutations.value.toMutableMap()
+            updatedSalutations.remove(contactKey)
+            saveContactSalutations(updatedSalutations)
+        }
     }
 
     @Synchronized
     fun clearAllContactSelections() {
         saveContactSelections(emptyMap())
         saveContactGreetings(emptyMap())
+        saveContactSalutations(emptyMap())
     }
 
     fun getContactGreeting(contactKey: String): String {
@@ -465,6 +475,42 @@ class ReplyProfileRepository(
             updated[contactKey] = clean
         }
         saveContactGreetings(updated)
+    }
+
+    fun getExplicitContactSalutation(contactKey: String): String? {
+        return _contactSalutations.value[contactKey]
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+    }
+
+    fun getContactSalutation(
+        contactKey: String,
+        lastIncomingMessageText: String? = null
+    ): String {
+        val explicit = getExplicitContactSalutation(contactKey)
+        if (explicit != null) return explicit
+        return if (containsIncomingSalam(lastIncomingMessageText)) {
+            SALUTATION_WAALAIKUMSALAM
+        } else {
+            DEFAULT_SALUTATION
+        }
+    }
+
+    fun hasExplicitContactSalutation(contactKey: String): Boolean {
+        return !_contactSalutations.value[contactKey].isNullOrBlank()
+    }
+
+    @Synchronized
+    fun setContactSalutation(contactKey: String, salutation: String) {
+        if (contactKey.isBlank()) return
+        val clean = normalizeSalutationInput(salutation)
+        val updated = _contactSalutations.value.toMutableMap()
+        if (clean.isEmpty()) {
+            updated.remove(contactKey)
+        } else {
+            updated[contactKey] = clean
+        }
+        saveContactSalutations(updated)
     }
 
     @Synchronized
@@ -493,6 +539,17 @@ class ReplyProfileRepository(
                 updatedGreetings[targetKey] = oldGreeting
             }
             saveContactGreetings(updatedGreetings)
+        }
+
+        val currentSalutations = _contactSalutations.value
+        if (oldKey in currentSalutations) {
+            val updatedSalutations = currentSalutations.toMutableMap()
+            val oldSalutation = updatedSalutations.remove(oldKey)
+            val targetSalutation = updatedSalutations[targetKey]
+            if (targetSalutation.isNullOrBlank() && !oldSalutation.isNullOrBlank()) {
+                updatedSalutations[targetKey] = oldSalutation
+            }
+            saveContactSalutations(updatedSalutations)
         }
     }
 
@@ -540,13 +597,32 @@ class ReplyProfileRepository(
         _contactGreetings.value = map.toMap()
     }
 
+    private fun saveContactSalutations(map: Map<String, String>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_CONTACT_SALUTATIONS, obj.toString()).apply()
+        _contactSalutations.value = map.toMap()
+    }
+
     companion object {
         const val PROFILE_AUTO = "__auto__"
         const val PROFILE_NONE = "__none__"
         const val DEFAULT_GREETING = "Kak"
         val PRESET_GREETINGS = listOf("Kak", "Pak", "Bu", "Mas", "Mbak")
+        const val DEFAULT_SALUTATION = "Halo"
+        const val SALUTATION_ASSALAMUALAIKUM = "Assalamualaikum"
+        const val SALUTATION_WAALAIKUMSALAM = "Waalaikumsalam"
+        val PRESET_SALUTATIONS = listOf(
+            DEFAULT_SALUTATION,
+            SALUTATION_ASSALAMUALAIKUM,
+            SALUTATION_WAALAIKUMSALAM
+        )
         private val CONTACT_PREFIX_GREETING_REGEX =
             Regex("^(pak|bu|mas|mbak)(?:\\.|\\s|$)", RegexOption.IGNORE_CASE)
+        private val INCOMING_SALAM_REGEX = Regex(
+            "(?<![a-z0-9])(?:a+s+a+l+a+m+u+[\\s'’]*a*l+a+i+k+u+m+|a+s+\\.?\\s*w\\.?r\\.?(?:\\s*\\.?\\s*w\\.?b\\.?)?)(?![a-z0-9])",
+            RegexOption.IGNORE_CASE
+        )
         private const val PROFILES_DIR_NAME = "profil"
         private const val PREFS_NAME = "asistenchat_reply_profiles"
         private const val KEY_BUILT_IN_SEEDED = "builtin_seeded_v1"
@@ -557,6 +633,7 @@ class ReplyProfileRepository(
         private const val KEY_DISABLED_IDS = "disabled_profile_ids"
         private const val KEY_CONTACT_SELECTIONS = "contact_profile_selections_json"
         private const val KEY_CONTACT_GREETINGS = "contact_greetings_json"
+        private const val KEY_CONTACT_SALUTATIONS = "contact_salutations_json"
         private const val KEY_GITHUB_REPO = "github_sync_repo"
         private const val KEY_GITHUB_BRANCH = "github_sync_branch"
         private const val KEY_GITHUB_LAST_SUMMARY = "github_sync_last_summary"
@@ -597,10 +674,37 @@ class ReplyProfileRepository(
             }
         }
 
+        fun containsIncomingSalam(messageText: String?): Boolean {
+            if (messageText.isNullOrBlank()) return false
+            return INCOMING_SALAM_REGEX.containsMatchIn(messageText)
+        }
+
+        fun resolveEffectiveSalutation(
+            explicitSalutation: String?,
+            lastIncomingMessageText: String?
+        ): String {
+            val normalizedExplicit = explicitSalutation?.trim().orEmpty()
+            if (normalizedExplicit.isNotEmpty()) {
+                return normalizeSalutationInput(normalizedExplicit).ifEmpty { DEFAULT_SALUTATION }
+            }
+            return if (containsIncomingSalam(lastIncomingMessageText)) {
+                SALUTATION_WAALAIKUMSALAM
+            } else {
+                DEFAULT_SALUTATION
+            }
+        }
+
         fun normalizeGreetingInput(raw: String): String {
             val collapsed = raw.trim().replace(Regex("\\s+"), " ").take(32)
             if (collapsed.isEmpty()) return ""
             val preset = PRESET_GREETINGS.firstOrNull { it.equals(collapsed, ignoreCase = true) }
+            return preset ?: collapsed
+        }
+
+        fun normalizeSalutationInput(raw: String): String {
+            val collapsed = raw.trim().replace(Regex("\\s+"), " ").take(32)
+            if (collapsed.isEmpty()) return ""
+            val preset = PRESET_SALUTATIONS.firstOrNull { it.equals(collapsed, ignoreCase = true) }
             return preset ?: collapsed
         }
 

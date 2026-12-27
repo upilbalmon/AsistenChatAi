@@ -209,4 +209,13 @@
     <string name="greeting_custom_label">Atau isian sendiri</string>
     <string name="greeting_custom_hint">Contoh: Bos, Om, Kakak, Dok…</string>
     <string name="greeting_custom_save">Pakai Sapaan Ini</string>
+
+    <!-- Salam per Kontak -->
+    <string name="salutation_label">Salam:</string>
+    <string name="salutation_halo">Halo</string>
+    <string name="salutation_assalamualaikum">Assalamualaikum</string>
+    <string name="salutation_waalaikumsalam">Waalaikumsalam</string>
+    <string name="salutation_rebuild_confirm_title">Susun ulang draf?</string>
+    <string name="salutation_rebuild_confirm_desc">Draf sudah Anda edit manual. Susun ulang dengan salam \"%1$s\"? Perubahan manual pada draf akan diganti.</string>
+    <string name="salutation_rebuild_confirm_action">Susun ulang</string>
 </resources>

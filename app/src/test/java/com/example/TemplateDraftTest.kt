@@ -350,4 +350,119 @@ class TemplateDraftTest {
         val sharedText = innerIntent?.getStringExtra(Intent.EXTRA_TEXT).orEmpty()
         assertTrue(sharedText.contains("# Templat: Sudah dicek"))
     }
+
+    @Test
+    fun freeTextOnConditionalQuestionAppendsToDraftWhileBuiltInOptionWithoutLineStaysEmpty() {
+        val md = """
+            ---
+            name: Servis Konfirmasi Bebas
+            pemicu: servis, hp, lcd
+            ---
+
+            # Gaya
+            Ramah ala CS konter servis, sapa Kak.
+
+            # Pertanyaan
+            1. Status servis? | Belum dicek; Sudah dicek
+
+            # Jalur: Sudah dicek
+            1. Hasil pengecekan? | LCD retak; Baterai soak
+            2. Estimasi biaya dan waktu? | 250rb 1 hari; 400rb 2 hari
+            3. Risiko tindakan? | Data bisa hilang; Aman
+            4. Konfirmasi lanjut? | Minta konfirmasi dulu; Langsung kerjakan; Tidak perlu konfirmasi
+
+            # Templat: Sudah dicek
+            {sapaan}, HP sudah dicek dengan hasil: {2}.
+            Estimasi biaya dan waktu: {3}.
+            Risiko: {4}.
+            ?5=Minta konfirmasi dulu: Mohon konfirmasi ya {sapaan} sebelum kami kerjakan.
+            ?5=Langsung kerjakan: Langsung kami kerjakan ya {sapaan}.
+
+            # Aturan
+            - Jangan mengarang harga atau waktu.
+        """.trimIndent()
+
+        val viewModel = MainViewModel(app)
+        val imported = viewModel.importProfileMarkdown(md, "servis-bebas.md").getOrThrow()
+        val analysis = ReplyProfileMatcher.analyzeQuestions(imported, emptyList())
+
+        // 1. Isian bebas pada pertanyaan konfirmasi bersyarat ("Kabari kami sebelum jam 5 ya") tetap masuk di akhir draf
+        viewModel.openProfileWizard(imported, AiWritingAction.GenerateReply, analysis)
+        var capturedFree: com.example.model.ProfileWizardSubmission? = null
+        viewModel.wizardSelectOption("Sudah dicek") { capturedFree = it }
+        viewModel.wizardSelectOption("LCD retak") { capturedFree = it }
+        viewModel.wizardSelectOption("250rb 1 hari") { capturedFree = it }
+        viewModel.wizardSelectOption("Aman") { capturedFree = it }
+        viewModel.updateWizardDraftInput("Kabari kami sebelum jam 5 ya")
+        viewModel.wizardNextStep { capturedFree = it }
+
+        assertNotNull(capturedFree)
+        viewModel.applyTemplateDraft(capturedFree!!)
+        val draftWithFreeText = viewModel.composerState.value.text
+        assertEquals(
+            "Kak, HP sudah dicek dengan hasil: LCD retak. Estimasi biaya dan waktu: 250rb 1 hari. Risiko: Aman. Kabari kami sebelum jam 5 ya.",
+            draftWithFreeText
+        )
+
+        // 2. Pilihan bawaan tanpa baris templat ("Tidak perlu konfirmasi") tetap boleh kosong
+        viewModel.openProfileWizard(imported, AiWritingAction.GenerateReply, analysis)
+        var capturedBuiltIn: com.example.model.ProfileWizardSubmission? = null
+        viewModel.wizardSelectOption("Sudah dicek") { capturedBuiltIn = it }
+        viewModel.wizardSelectOption("LCD retak") { capturedBuiltIn = it }
+        viewModel.wizardSelectOption("250rb 1 hari") { capturedBuiltIn = it }
+        viewModel.wizardSelectOption("Aman") { capturedBuiltIn = it }
+        viewModel.wizardSelectOption("Tidak perlu konfirmasi") { capturedBuiltIn = it }
+
+        assertNotNull(capturedBuiltIn)
+        viewModel.applyTemplateDraft(capturedBuiltIn!!)
+        val draftWithBuiltInOption = viewModel.composerState.value.text
+        assertEquals(
+            "Kak, HP sudah dicek dengan hasil: LCD retak. Estimasi biaya dan waktu: 250rb 1 hari. Risiko: Aman.",
+            draftWithBuiltInOption
+        )
+        assertFalse(draftWithBuiltInOption.contains("Tidak perlu konfirmasi"))
+    }
+
+    @Test
+    fun templateRendererAppendsUncoveredFreeTextWithoutDuplicatingPlaceholderOrMatchedCondition() {
+        val questions = listOf(
+            com.example.model.ProfileQuestion(1, "Status?", listOf("Belum dicek", "Sudah dicek")),
+            com.example.model.ProfileQuestion(2, "Hasil?", listOf("LCD retak", "Baterai soak")),
+            com.example.model.ProfileQuestion(3, "Konfirmasi?", listOf("Minta konfirmasi dulu", "Langsung kerjakan"))
+        )
+        val lines = listOf(
+            "Hasil cek: {2}.",
+            "?3=Minta konfirmasi dulu: Mohon konfirmasi ya {sapaan}."
+        )
+
+        // Isian bebas di {2} sudah tampil via {2} (tidak boleh ganda), sedangkan isian bebas di Q3 belum tampil di mana pun
+        val renderedFreeQ2AndQ3 = TemplateDraftRenderer.render(
+            templateLines = lines,
+            answers = mapOf(
+                1 to "Sudah dicek",
+                2 to "fleksibel LCD putus",
+                3 to "Kabari kami sebelum jam 5 ya"
+            ),
+            questions = questions
+        )
+        assertEquals(
+            "Hasil cek: fleksibel LCD putus. Kabari kami sebelum jam 5 ya.",
+            renderedFreeQ2AndQ3
+        )
+
+        // Jika ?3= cocok, tidak boleh ditambahkan ulang di akhir
+        val renderedMatched = TemplateDraftRenderer.render(
+            templateLines = lines,
+            answers = mapOf(
+                1 to "Sudah dicek",
+                2 to "LCD retak",
+                3 to "Minta konfirmasi dulu"
+            ),
+            questions = questions
+        )
+        assertEquals(
+            "Hasil cek: LCD retak. Mohon konfirmasi ya Kak.",
+            renderedMatched
+        )
+    }
 }

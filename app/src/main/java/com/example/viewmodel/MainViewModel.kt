@@ -73,7 +73,11 @@ data class ComposerState(
     val sendFailedMessage: String? = null,
     val sendFailedRecipientName: String? = null,
     val sendFailedText: String? = null,
-    val lastWizardQuestions: List<ProfileQuestion> = emptyList()
+    val lastWizardQuestions: List<ProfileQuestion> = emptyList(),
+    val lastSelectedMultiOptions: Map<Int, List<String>> = emptyMap(),
+    val lastTemplateLines: List<String> = emptyList(),
+    val lastDraftSnapshot: String? = null,
+    val hasManualDraftEdit: Boolean = false
 )
 
 data class GitHubProfileSyncUiState(
@@ -119,6 +123,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val replyProfiles: StateFlow<List<ReplyProfile>> = profileRepo.profiles
     val contactProfileSelections: StateFlow<Map<String, String>> = profileRepo.contactSelections
     val contactGreetings: StateFlow<Map<String, String>> = profileRepo.contactGreetings
+    val contactSalutations: StateFlow<Map<String, String>> = profileRepo.contactSalutations
     val isKeystoreEncrypted: Boolean get() = prefsRepo.isKeystoreEncrypted
 
     private val _isNotificationAccessGranted = MutableStateFlow(
@@ -168,7 +173,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
         .stateIn(
             scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
+            started = SharingStarted.Eagerly,
             initialValue = emptyList()
         )
 
@@ -205,6 +210,34 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5000),
         initialValue = false
+    )
+
+    val activeHasIncomingSalam: StateFlow<Boolean> = combine(
+        _activeContactKey,
+        activeMessages
+    ) { key, messages ->
+        if (key == null) false
+        else ReplyProfileRepository.containsIncomingSalam(messages.lastOrNull { !it.isOutgoing }?.text)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = false
+    )
+
+    val activeContactSalutation: StateFlow<String> = combine(
+        _activeContactKey,
+        contactSalutations,
+        activeMessages
+    ) { key, salutations, messages ->
+        if (key == null) ReplyProfileRepository.DEFAULT_SALUTATION
+        else {
+            val lastIncoming = messages.lastOrNull { !it.isOutgoing }?.text
+            ReplyProfileRepository.resolveEffectiveSalutation(salutations[key], lastIncoming)
+        }
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = ReplyProfileRepository.DEFAULT_SALUTATION
     )
 
     val activeAutoProfileMatch: StateFlow<ProfileMatchResult> = combine(
@@ -259,6 +292,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _toastMessage = MutableStateFlow<String?>(null)
     val toastMessage: StateFlow<String?> = _toastMessage.asStateFlow()
 
+    private val _pendingSalutationConfirm = MutableStateFlow<String?>(null)
+    val pendingSalutationConfirm: StateFlow<String?> = _pendingSalutationConfirm.asStateFlow()
+
     init {
         viewModelScope.launch {
             chatRepo.mergedContactEvents.collect { (oldKey, targetKey) ->
@@ -286,6 +322,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _composerState.value = ComposerState()
         _complexAnalysisState.value = ComplexAnalysisUiState()
         _wizardState.value = com.example.model.ProfileWizardState()
+        _pendingSalutationConfirm.value = null
         viewModelScope.launch {
             chatRepo.markContactRead(contactKey)
         }
@@ -296,17 +333,25 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _composerState.value = ComposerState()
         _complexAnalysisState.value = ComplexAnalysisUiState()
         _wizardState.value = com.example.model.ProfileWizardState()
+        _pendingSalutationConfirm.value = null
     }
 
     fun updateComposerText(newText: String) {
-        _composerState.value = _composerState.value.copy(
+        val current = _composerState.value
+        val edited = when {
+            current.lastDraftSnapshot != null -> newText != current.lastDraftSnapshot
+            else -> current.hasManualDraftEdit || newText.isNotEmpty()
+        }
+        _composerState.value = current.copy(
             text = newText,
-            aiError = null
+            aiError = null,
+            hasManualDraftEdit = edited
         )
     }
 
     fun clearComposerText() {
         _composerState.value = ComposerState()
+        _pendingSalutationConfirm.value = null
     }
 
     fun selectDualDraftVariant(variant: String) {
@@ -316,7 +361,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _composerState.value = current.copy(
             text = nextText,
             selectedDraftVariant = variant,
-            aiError = null
+            aiError = null,
+            lastDraftSnapshot = nextText,
+            hasManualDraftEdit = false
         )
     }
 
@@ -333,7 +380,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 usedBackupKey = false,
                 dualDrafts = null,
                 selectedDraftVariant = null,
-                aiError = null
+                aiError = null,
+                lastDraftSnapshot = current.templateDraftText,
+                hasManualDraftEdit = false
             )
             return
         }
@@ -352,7 +401,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 usedBackupKey = false,
                 dualDrafts = null,
                 selectedDraftVariant = null,
-                aiError = null
+                aiError = null,
+                lastSelectedMultiOptions = emptyMap(),
+                lastTemplateLines = emptyList(),
+                lastDraftSnapshot = null,
+                hasManualDraftEdit = original.orEmpty().isNotEmpty()
             )
             return
         }
@@ -369,7 +422,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             usedBackupKey = false,
             dualDrafts = null,
             selectedDraftVariant = null,
-            aiError = null
+            aiError = null,
+            lastSelectedMultiOptions = emptyMap(),
+            lastTemplateLines = emptyList(),
+            lastDraftSnapshot = null,
+            hasManualDraftEdit = original.isNotEmpty()
         )
     }
 
@@ -393,11 +450,28 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         val activeGreeting = threadKeyGreeting()
+        val activeSalutation = threadKeySalutation()
+        val questionsForRender = submission.wizardQuestions.ifEmpty {
+            val firstQ = submission.profile.questions.firstOrNull()
+            val branch = submission.profile.findBranchQuestions(statusAnswer)
+            if (firstQ != null && branch != null) {
+                val seen = mutableSetOf<Int>()
+                val unique = branch.all { q -> q.number > firstQ.number && seen.add(q.number) }
+                val anchored = if (unique) branch else branch.mapIndexed { idx, q ->
+                    q.copy(number = firstQ.number + 1 + idx)
+                }
+                listOf(firstQ) + anchored
+            } else {
+                submission.profile.questions
+            }
+        }
         val rendered = com.example.service.TemplateDraftRenderer.render(
             templateLines = templateLines,
             answers = submission.profileAnswers,
             greeting = activeGreeting,
-            multiSelections = submission.selectedMultiOptions
+            multiSelections = submission.selectedMultiOptions,
+            questions = questionsForRender,
+            salutation = activeSalutation
         )
         if (rendered.isBlank()) {
             if (settings.value.hasAnyApiConfigured) {
@@ -446,7 +520,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastRequestAnswers = submission.requestAnswers,
             lastConflictSolutions = emptyMap(),
             lastRequestedDualDraft = submission.wantDualDraft,
-            lastWizardQuestions = submission.wizardQuestions
+            lastWizardQuestions = questionsForRender,
+            lastSelectedMultiOptions = submission.selectedMultiOptions,
+            lastTemplateLines = templateLines,
+            lastDraftSnapshot = rendered,
+            hasManualDraftEdit = false
         )
     }
 
@@ -753,6 +831,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         viewModelScope.launch {
             val recentForAi = chatRepo.getLastMessagesForAiContext(thread.contactKey)
+            val resolvedSalutation = resolveSalutationForMessages(thread.contactKey, recentForAi)
             val result = aiAssistantService.runAction(
                 action = action,
                 settings = currentSettings,
@@ -766,7 +845,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 conflictSolutions = conflictSolutions,
                 requestDualDraft = requestDualDraft,
                 wizardQuestions = wizardQuestions,
-                preferredGreeting = profileRepo.getContactGreeting(thread.contactKey)
+                preferredGreeting = profileRepo.getContactGreeting(thread.contactKey),
+                preferredSalutation = resolvedSalutation
             )
             result.onSuccess { outcome ->
                 val label = if (activeProfile != null) {
@@ -800,7 +880,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lastRequestAnswers = requestAnswers,
                     lastConflictSolutions = conflictSolutions,
                     lastRequestedDualDraft = requestDualDraft,
-                    lastWizardQuestions = wizardQuestions
+                    lastWizardQuestions = wizardQuestions,
+                    lastTemplateLines = if (isPolishAction) currentComposer.lastTemplateLines else emptyList(),
+                    lastSelectedMultiOptions = if (isPolishAction) currentComposer.lastSelectedMultiOptions else emptyMap(),
+                    lastDraftSnapshot = outcome.text,
+                    hasManualDraftEdit = false
                 )
             }.onFailure { error ->
                 val msg = error.message ?: "Gagal menghubungi AI."
@@ -963,6 +1047,87 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun threadKeyGreeting(): String {
         val key = _activeContactKey.value ?: return ReplyProfileRepository.DEFAULT_GREETING
         return profileRepo.getContactGreeting(key)
+    }
+
+    private fun resolveSalutationForMessages(
+        contactKey: String,
+        messages: List<ChatMessageEntity>
+    ): String {
+        val lastIncoming = messages.lastOrNull { !it.isOutgoing }?.text
+        return profileRepo.getContactSalutation(contactKey, lastIncoming)
+    }
+
+    private fun threadKeySalutation(): String {
+        val key = _activeContactKey.value ?: return ReplyProfileRepository.DEFAULT_SALUTATION
+        return resolveSalutationForMessages(key, activeMessages.value)
+    }
+
+    fun selectActiveContactSalutation(salutation: String) {
+        val key = _activeContactKey.value ?: return
+        val normalized = ReplyProfileRepository.normalizeSalutationInput(salutation)
+        if (normalized.isEmpty()) return
+
+        val current = _composerState.value
+        val hasTemplateSource = current.lastTemplateLines.isNotEmpty() &&
+            (current.isTemplateDraft || current.isPolishedFromTemplate || current.templateDraftText != null)
+
+        if (hasTemplateSource) {
+            val isManualEdit = current.hasManualDraftEdit ||
+                (current.lastDraftSnapshot != null && current.text != current.lastDraftSnapshot)
+            if (isManualEdit) {
+                _pendingSalutationConfirm.value = normalized
+                return
+            }
+            profileRepo.setContactSalutation(key, normalized)
+            rebuildActiveTemplateDraft(normalized)
+        } else {
+            profileRepo.setContactSalutation(key, normalized)
+        }
+    }
+
+    fun confirmSalutationRebuild() {
+        val target = _pendingSalutationConfirm.value ?: return
+        val key = _activeContactKey.value
+        _pendingSalutationConfirm.value = null
+        if (key != null) {
+            profileRepo.setContactSalutation(key, target)
+        }
+        rebuildActiveTemplateDraft(target)
+    }
+
+    fun dismissSalutationConfirm() {
+        _pendingSalutationConfirm.value = null
+    }
+
+    private fun rebuildActiveTemplateDraft(salutation: String) {
+        val current = _composerState.value
+        if (current.lastTemplateLines.isEmpty()) return
+        val activeGreeting = threadKeyGreeting()
+        val rendered = com.example.service.TemplateDraftRenderer.render(
+            templateLines = current.lastTemplateLines,
+            answers = current.lastProfileAnswers,
+            greeting = activeGreeting,
+            multiSelections = current.lastSelectedMultiOptions,
+            questions = current.lastWizardQuestions,
+            salutation = salutation
+        )
+        if (rendered.isBlank()) return
+
+        _composerState.value = current.copy(
+            text = rendered,
+            isGeneratingAi = false,
+            aiError = null,
+            lastAiProviderLabel = "Lokal (Tanpa AI)",
+            usedBackupKey = false,
+            hasAiDraftApplied = false,
+            isTemplateDraft = true,
+            templateDraftText = rendered,
+            isPolishedFromTemplate = false,
+            dualDrafts = null,
+            selectedDraftVariant = null,
+            lastDraftSnapshot = rendered,
+            hasManualDraftEdit = false
+        )
     }
 
     fun clearGitHubToken() {

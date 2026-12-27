@@ -5,6 +5,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -24,12 +25,14 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Description
@@ -119,10 +122,16 @@ fun ChatRoomScreen(
     autoProfileMatch: ProfileMatchResult,
     selectedGreeting: String,
     hasExplicitGreeting: Boolean,
+    selectedSalutation: String = ReplyProfileRepository.DEFAULT_SALUTATION,
+    hasIncomingSalam: Boolean = false,
+    pendingSalutationConfirm: String? = null,
     complexAnalysisState: ComplexAnalysisUiState,
     wizardState: ProfileWizardState,
     onSelectContactProfile: (String) -> Unit,
     onSelectContactGreeting: (String) -> Unit,
+    onSelectContactSalutation: (String) -> Unit = {},
+    onConfirmSalutationRebuild: () -> Unit = {},
+    onDismissSalutationConfirm: () -> Unit = {},
     onOpenProfileWizard: (ReplyProfile, AiWritingAction, ProfileQuestionAnalysis, Boolean) -> Unit,
     onWizardSelectOption: (String, (ProfileWizardSubmission) -> Unit) -> Unit,
     onWizardDraftInputChange: (String) -> Unit,
@@ -514,6 +523,33 @@ fun ChatRoomScreen(
         )
     }
 
+    val pendingSalutation = pendingSalutationConfirm
+    if (pendingSalutation != null) {
+        AlertDialog(
+            onDismissRequest = onDismissSalutationConfirm,
+            title = { Text(stringResource(R.string.salutation_rebuild_confirm_title)) },
+            text = {
+                Text(stringResource(R.string.salutation_rebuild_confirm_desc, pendingSalutation))
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = onConfirmSalutationRebuild,
+                    modifier = Modifier.testTag("salutation_confirm_rebuild_button")
+                ) {
+                    Text(stringResource(R.string.salutation_rebuild_confirm_action))
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = onDismissSalutationConfirm,
+                    modifier = Modifier.testTag("salutation_confirm_cancel_button")
+                ) {
+                    Text(stringResource(R.string.action_cancel))
+                }
+            }
+        )
+    }
+
     Column(
         modifier = modifier
             .fillMaxSize()
@@ -605,7 +641,7 @@ fun ChatRoomScreen(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                // Compact per-contact profile & greeting selector strip
+                // Compact per-contact profile selector strip
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
@@ -637,42 +673,6 @@ fun ChatRoomScreen(
                         Icon(
                             imageVector = Icons.Filled.ExpandMore,
                             contentDescription = stringResource(R.string.profile_picker_title),
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-
-                    VerticalDivider(
-                        modifier = Modifier.height(24.dp),
-                        color = MaterialTheme.colorScheme.outlineVariant
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .clickable { showGreetingSelectorSheet = true }
-                            .padding(horizontal = 12.dp, vertical = 6.dp)
-                            .testTag("room_greeting_selector_button"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Person,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.secondary,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Text(
-                            text = stringResource(R.string.greeting_chip_format, selectedGreeting),
-                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.widthIn(max = 140.dp)
-                        )
-                        Icon(
-                            imageVector = Icons.Filled.ExpandMore,
-                            contentDescription = stringResource(R.string.greeting_picker_title),
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
@@ -1104,6 +1104,143 @@ fun ChatRoomScreen(
         ) {
             Column {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                // Sapaan & Pilihan Salam di atas draf
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                        .testTag("room_salutation_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Surface(
+                        shape = RoundedCornerShape(50),
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.65f),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(50))
+                            .heightIn(min = 48.dp)
+                            .clickable { showGreetingSelectorSheet = true }
+                            .testTag("room_greeting_selector_button")
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Person,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.secondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Text(
+                                text = stringResource(R.string.greeting_chip_format, selectedGreeting),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.widthIn(max = 130.dp)
+                            )
+                            Icon(
+                                imageVector = Icons.Filled.ExpandMore,
+                                contentDescription = stringResource(R.string.greeting_picker_title),
+                                tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                    }
+
+                    VerticalDivider(
+                        modifier = Modifier.height(22.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
+                    )
+
+                    val showWaalaikumsalam = hasIncomingSalam ||
+                        selectedSalutation.equals(
+                            ReplyProfileRepository.SALUTATION_WAALAIKUMSALAM,
+                            ignoreCase = true
+                        )
+                    val salutationOptions = buildList {
+                        add(
+                            Triple(
+                                ReplyProfileRepository.DEFAULT_SALUTATION,
+                                stringResource(R.string.salutation_halo),
+                                "room_salutation_halo"
+                            )
+                        )
+                        add(
+                            Triple(
+                                ReplyProfileRepository.SALUTATION_ASSALAMUALAIKUM,
+                                stringResource(R.string.salutation_assalamualaikum),
+                                "room_salutation_assalamualaikum"
+                            )
+                        )
+                        if (showWaalaikumsalam) {
+                            add(
+                                Triple(
+                                    ReplyProfileRepository.SALUTATION_WAALAIKUMSALAM,
+                                    stringResource(R.string.salutation_waalaikumsalam),
+                                    "room_salutation_waalaikumsalam"
+                                )
+                            )
+                        }
+                    }
+
+                    salutationOptions.forEach { (value, label, tag) ->
+                        val isSelected = selectedSalutation.equals(value, ignoreCase = true)
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = if (isSelected) {
+                                MaterialTheme.colorScheme.primaryContainer
+                            } else {
+                                MaterialTheme.colorScheme.surface
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (isSelected) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.outlineVariant
+                                }
+                            ),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .heightIn(min = 48.dp)
+                                .clickable { onSelectContactSalutation(value) }
+                                .testTag(tag)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (isSelected) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Check,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                }
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                                    ),
+                                    color = if (isSelected) {
+                                        MaterialTheme.colorScheme.onPrimaryContainer
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurface
+                                    },
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
