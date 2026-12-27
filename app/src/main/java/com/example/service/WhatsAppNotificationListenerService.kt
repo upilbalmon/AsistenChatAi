@@ -94,17 +94,7 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             ?: 0L
 
         val replyAction = findReplyAction(notification)
-        if (replyAction != null) {
-            val phoneHint = extractPhoneHint(notification)
-            container.replyActionStore.put(
-                packageName = pkg,
-                senderName = latest.senderName,
-                action = replyAction,
-                phoneNumber = phoneHint,
-                contactIdentity = latest.contactIdentity,
-                notificationTimestampMs = actionTimestampMs
-            )
-        }
+        val phoneHint = if (replyAction != null) extractPhoneHint(notification) else null
 
         val orderedToSave = storable
             .withIndex()
@@ -112,13 +102,34 @@ class WhatsAppNotificationListenerService : NotificationListenerService() {
             .map { it.value }
 
         serviceScope.launch {
+            var resolvedLatestKey: String? = null
             orderedToSave.forEach { msg ->
-                container.chatRepository.recordIncomingMessage(
+                val result = container.chatRepository.recordIncomingMessageWithResult(
                     packageName = pkg,
                     senderName = msg.senderName,
                     text = msg.messageText,
                     sourceTimestampMs = msg.messageTimestamp,
                     contactIdentity = msg.contactIdentity
+                )
+                if (msg == latest) {
+                    resolvedLatestKey = result.contactKey
+                }
+            }
+            if (replyAction != null) {
+                val finalKey = resolvedLatestKey
+                    ?: container.chatRepository.resolveContactKey(
+                        packageName = pkg,
+                        senderName = latest.senderName,
+                        contactIdentity = latest.contactIdentity
+                    )
+                container.replyActionStore.put(
+                    packageName = pkg,
+                    senderName = latest.senderName,
+                    action = replyAction,
+                    phoneNumber = phoneHint,
+                    contactIdentity = latest.contactIdentity,
+                    notificationTimestampMs = actionTimestampMs,
+                    contactKeyOverride = finalKey
                 )
             }
         }

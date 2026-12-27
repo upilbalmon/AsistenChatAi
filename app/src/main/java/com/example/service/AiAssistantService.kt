@@ -42,7 +42,8 @@ class AiAssistantService(
         requestAnswers: Map<Int, String> = emptyMap(),
         conflictSolutions: Map<Int, String> = emptyMap(),
         requestDualDraft: Boolean = false,
-        wizardQuestions: List<ProfileQuestion> = emptyList()
+        wizardQuestions: List<ProfileQuestion> = emptyList(),
+        preferredGreeting: String = com.example.data.ReplyProfileRepository.DEFAULT_GREETING
     ): Result<AiDraftOutcome> {
         val endpoints = buildEndpoints(settings)
         if (endpoints.isEmpty()) {
@@ -56,7 +57,8 @@ class AiAssistantService(
         val systemPrompt = buildSystemPrompt(
             action = action,
             activeProfile = activeProfile,
-            wantDualDraft = wantDualDraft
+            wantDualDraft = wantDualDraft,
+            preferredGreeting = preferredGreeting
         )
         val userPrompt = buildUserPrompt(
             action = action,
@@ -68,7 +70,8 @@ class AiAssistantService(
             complexAnalysis = complexAnalysis,
             requestAnswers = requestAnswers,
             conflictSolutions = conflictSolutions,
-            wizardQuestions = wizardQuestions
+            wizardQuestions = wizardQuestions,
+            preferredGreeting = preferredGreeting
         )
 
         var lastError: Throwable? = null
@@ -81,7 +84,8 @@ class AiAssistantService(
                 userPrompt = userPrompt,
                 maxTokens = DRAFT_MAX_TOKENS,
                 temperature = when (action) {
-                    AiWritingAction.Proofread -> 0.2
+                    AiWritingAction.Proofread,
+                    AiWritingAction.PolishTemplateDraft -> 0.2
                     is AiWritingAction.Translate -> 0.3
                     else -> 0.5
                 }
@@ -263,21 +267,27 @@ class AiAssistantService(
         fun buildSystemPrompt(
             action: AiWritingAction,
             activeProfile: ReplyProfile? = null,
-            wantDualDraft: Boolean = false
+            wantDualDraft: Boolean = false,
+            preferredGreeting: String = com.example.data.ReplyProfileRepository.DEFAULT_GREETING
         ): String {
+            val greeting = preferredGreeting.trim()
+                .ifEmpty { com.example.data.ReplyProfileRepository.DEFAULT_GREETING }
+            val defaultCsStyle = "Gunakan bahasa Indonesia yang ramah dan sopan ala CS konter servis, gunakan sapaan \"$greeting\" untuk menyapa lawan bicara, susun dalam 2-4 kalimat yang mengalir alami seperti diketik sendiri, dan hindari gaya kaku seperti laporan."
             val taskInstruction = when (action) {
                 AiWritingAction.GenerateReply ->
-                    "Susun draf balasan pesan pribadi WhatsApp yang natural berdasarkan pesan terakhir dari kontak. Jika pengguna memberi poin/catatan di kolom ketik, jadikan poin itu sebagai isi utama balasan."
+                    "Susun draf balasan pesan pribadi WhatsApp yang natural berdasarkan pesan terakhir dari kontak. $defaultCsStyle Jika pengguna memberi poin/catatan di kolom ketik, jadikan poin itu sebagai isi utama balasan."
                 AiWritingAction.GenerateFromPoints ->
-                    "Susun pesan WhatsApp pribadi yang jelas, sopan, natural, dan siap kirim berdasarkan poin-poin singkat yang ditulis pengguna. Jangan menambahkan fakta, tanggal, harga, atau janji di luar poin tersebut."
+                    "Susun pesan WhatsApp pribadi yang jelas dan siap kirim berdasarkan poin-poin singkat dari pengguna. $defaultCsStyle Jangan menambahkan fakta, tanggal, harga, atau janji di luar poin tersebut."
                 AiWritingAction.Proofread ->
-                    "Rapikan ejaan, tanda baca, kapitalisasi, dan susunan kalimat dari draf pengguna tanpa mengubah makna maupun gaya utamanya."
+                    "Rapikan ejaan, tanda baca, kapitalisasi, dan susunan kalimat dari draf pengguna dengan tetap mempertahankan bahasa asli penulis serta makna maupun gaya utamanya."
                 AiWritingAction.Improve ->
-                    "Sempurnakan draf pengguna agar lebih jelas, mengalir alami, sopan, dan enak dibaca tanpa mengubah maksud aslinya."
+                    "Sempurnakan draf pengguna agar lebih jelas, mengalir alami, sopan, dan enak dibaca dengan tetap mempertahankan bahasa asli penulis tanpa mengubah maksud aslinya."
+                AiWritingAction.PolishTemplateDraft ->
+                    "Haluskan draf templat berikut dengan HANYA menata ulang kalimat agar mengalir alami. Gunakan bahasa Indonesia gaya CS konter servis yang ramah dan sopan serta gunakan sapaan \"$greeting\". Angka, nominal biaya/harga, waktu/durasi, hasil pengecekan, risiko, dan semua fakta di draf TIDAK BOLEH berubah, diganti, dikurangi, atau bertambah."
                 is AiWritingAction.ChangeTone ->
-                    action.tone.instruction
+                    "${action.tone.instruction} Pertahankan bahasa utama teks draf penulis."
                 is AiWritingAction.ChangeLength ->
-                    action.length.instruction
+                    "${action.length.instruction} Pertahankan bahasa utama teks draf penulis."
                 is AiWritingAction.Translate ->
                     "Terjemahkan draf pengguna ke bahasa ${action.language.promptName} dengan alami, akurat, dan tetap menjaga nada percakapan."
             }
@@ -286,7 +296,7 @@ class AiAssistantService(
                 buildString {
                     appendLine()
                     appendLine("PROFIL BALASAN AKTIF: ${activeProfile.name}")
-                    appendLine("Gaya:")
+                    appendLine("Gaya (diutamakan jika berbeda dari gaya default CS konter servis):")
                     appendLine(activeProfile.styleText.trim())
                     appendLine()
                     appendLine("Aturan Profil:")
@@ -296,15 +306,30 @@ class AiAssistantService(
                 ""
             }
 
+            val languageRule = when (action) {
+                AiWritingAction.GenerateReply,
+                AiWritingAction.GenerateFromPoints,
+                AiWritingAction.PolishTemplateDraft ->
+                    "- Balas WAJIB dalam bahasa Indonesia saja. JANGAN mencampur bahasa daerah atau slang walaupun lawan bicara memakainya, kecuali pengguna memintanya secara eksplisit di kolom ketik, di profil aktif, atau melalui menu Terjemahkan."
+                AiWritingAction.Proofread,
+                AiWritingAction.Improve,
+                is AiWritingAction.ChangeTone,
+                is AiWritingAction.ChangeLength ->
+                    "- Pertahankan bahasa asli yang digunakan penulis pada draf teksnya (jangan menerjemahkan ke bahasa lain kecuali diminta)."
+                is AiWritingAction.Translate ->
+                    "- Kembalikan terjemahan sesuai bahasa tujuan (${action.language.promptName}) tanpa tambahan bahasa lain yang tidak diminta."
+            }
+
             return buildString {
                 appendLine("Kamu adalah asisten penulis pesan pribadi (seperti JetWriter) untuk WhatsApp.")
                 appendLine("Tugas saat ini: $taskInstruction")
                 if (profileBlock.isNotEmpty()) {
                     appendLine(profileBlock)
+                    appendLine("- Jika gaya pada profil aktif berbeda dengan gaya default CS konter servis, utamakan gaya dari profil aktif tersebut, tetapi TETAP gunakan sapaan pilihan pengguna untuk kontak ini (\"$greeting\").")
                 }
                 if (activeProfile != null && action == AiWritingAction.GenerateReply) {
                     appendLine()
-                    appendLine("SUSUNAN DRAF (gunakan hanya bagian yang informasinya tersedia):")
+                    appendLine("SUSUNAN DRAF (gunakan hanya informasi yang tersedia, sampaikan mengalir tanpa menyebut label pertanyaan, urutkan sewajarnya):")
                     appendLine("1. Status")
                     appendLine("2. Hasil pengecekan")
                     appendLine("3. Estimasi biaya dan waktu")
@@ -325,11 +350,15 @@ class AiAssistantService(
                 if (!wantDualDraft) {
                     appendLine("- Kembalikan HANYA teks pesan siap diedit oleh pengguna, tanpa tanda kutip pembuka/penutup, tanpa judul, dan tanpa penjelasan tambahan.")
                 }
-                appendLine("- Semua jawaban wizard yang diisi pengguna WAJIB tercantum akurat di dalam draf (terutama hasil pengecekan jika diisi).")
+                appendLine("- Gunakan sapaan \"$greeting\" untuk menyapa lawan bicara. JANGAN mengganti ke sapaan lain (misalnya Pak, Bu, Mas, Mbak, atau Kak yang berbeda) dan JANGAN menebak umur atau jenis kelamin lawan bicara dari nama maupun isi pesan.")
+                appendLine("- Sampaikan semua fakta dari jawaban wizard yang diisi pengguna secara akurat tanpa menyebut label pertanyaan, urutkan sewajarnya dalam kalimat yang mengalir, dan ikuti gaya profil.")
                 appendLine("- Bagian atau langkah yang dilewati/tidak diisi pengguna JANGAN disebut, JANGAN disinggung, dan JANGAN dikarang.")
                 appendLine("- JANGAN menambah fakta, angka, harga, jadwal, alasan, atau janji baru yang tidak ada di riwayat pesan, jawaban pengguna, atau teks pengguna.")
                 appendLine("- Gunakan HANYA informasi dari 10 pesan terakhir percakapan ini, jawaban pertanyaan profil/permintaan (jika ada), solusi konflik batasan (jika ada), dan teks pengguna.")
-                append("- Jika aksi bukan Terjemahkan, ikuti bahasa utama yang dipakai pengguna atau kontak.")
+                if (action == AiWritingAction.PolishTemplateDraft) {
+                    appendLine("- ATURAN KHUSUS HALUSKAN: Hanya menata kalimat ke bahasa Indonesia gaya CS konter yang ramah dan sopan dengan sapaan \"$greeting\". SEMUA angka, harga, durasi/waktu, tanggal, dan fakta pada draf asal wajib tetap persis sama tanpa diubah, dibulatkan, dikurangi, atau ditambah.")
+                }
+                append(languageRule)
             }
         }
 
@@ -343,8 +372,11 @@ class AiAssistantService(
             complexAnalysis: ComplexMessageAnalysis? = null,
             requestAnswers: Map<Int, String> = emptyMap(),
             conflictSolutions: Map<Int, String> = emptyMap(),
-            wizardQuestions: List<ProfileQuestion> = emptyList()
+            wizardQuestions: List<ProfileQuestion> = emptyList(),
+            preferredGreeting: String = com.example.data.ReplyProfileRepository.DEFAULT_GREETING
         ): String {
+            val greeting = preferredGreeting.trim()
+                .ifEmpty { com.example.data.ReplyProfileRepository.DEFAULT_GREETING }
             val contextBlock = if (contextMessages.isEmpty()) {
                 "(Belum ada riwayat pesan.)"
             } else {
@@ -421,13 +453,14 @@ class AiAssistantService(
             val cleanComposer = composerText.trim()
             return when (action) {
                 AiWritingAction.GenerateReply -> buildString {
+                    appendLine("Sapaan kontak: $greeting (gunakan sapaan ini, jangan menebak umur atau jenis kelamin).")
                     appendLine("Konteks 10 pesan terakhir:")
                     appendLine(contextBlock)
                     if (answersBlock.isNotEmpty()) {
                         appendLine()
                         appendLine("Jawaban wizard pengguna (${activeProfile?.name ?: "Profil"}):")
                         appendLine(answersBlock)
-                        appendLine("Instruksi: sertakan seluruh jawaban di atas secara akurat sesuai urutan status, hasil pengecekan, estimasi biaya dan waktu, risiko tindakan, lalu konfirmasi. Bagian yang tidak ada di daftar ini jangan disebut dan jangan dikarang.")
+                        appendLine("Instruksi: jadikan jawaban ini balasan WhatsApp yang mengalir seperti diketik sendiri. Sampaikan semua fakta yang diisi tanpa menyebut label pertanyaan, urutkan sewajarnya, ikuti gaya profil dan pakai sapaan \"$greeting\". Jangan menambah fakta.")
                     }
                     if (breakdownBlock.isNotEmpty()) {
                         appendLine()
@@ -439,11 +472,12 @@ class AiAssistantService(
                         appendLine(cleanComposer)
                     } else if (answersBlock.isEmpty() && breakdownBlock.isEmpty()) {
                         appendLine()
-                        appendLine("Tidak ada poin tambahan. Buat balasan aman dan sopan sesuai pesan terakhir tanpa menambah janji atau fakta baru.")
+                        appendLine("Tidak ada poin tambahan. Buat balasan bahasa Indonesia saja dengan gaya CS konter servis yang ramah dan sopan (sapa \"$greeting\", 2-4 kalimat mengalir, ikuti gaya profil jika ada) tanpa menambah janji atau fakta baru.")
                     }
                 }.trim()
 
                 AiWritingAction.GenerateFromPoints -> buildString {
+                    appendLine("Sapaan kontak: $greeting (gunakan sapaan ini, jangan menebak umur atau jenis kelamin).")
                     if (contactName.isNotBlank()) {
                         appendLine("Tujuan pesan: $contactName")
                         appendLine()
@@ -461,7 +495,17 @@ class AiAssistantService(
                     appendLine(cleanComposer)
                 }.trim()
 
+                AiWritingAction.PolishTemplateDraft -> buildString {
+                    appendLine("Sapaan kontak: $greeting (wajib gunakan sapaan ini, jangan menebak umur atau jenis kelamin).")
+                    appendLine("Konteks 10 pesan terakhir (hanya sebagai rujukan sapaan/situasi):")
+                    appendLine(contextBlock)
+                    appendLine()
+                    appendLine("Draf templat yang HARUS dihaluskan kalimatnya saja (angka, waktu, dan seluruh fakta wajib tetap persis, tidak boleh berubah atau bertambah):")
+                    appendLine(cleanComposer)
+                }.trim()
+
                 else -> buildString {
+                    appendLine("Sapaan kontak: $greeting (jangan menebak umur atau jenis kelamin).")
                     appendLine("Konteks 10 pesan terakhir (hanya sebagai rujukan nada/bahasa):")
                     appendLine(contextBlock)
                     if (answersBlock.isNotEmpty()) {

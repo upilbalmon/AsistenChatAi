@@ -35,10 +35,14 @@ class ReplyProfileRepository(
     private val _contactSelections = MutableStateFlow<Map<String, String>>(emptyMap())
     val contactSelections: StateFlow<Map<String, String>> = _contactSelections.asStateFlow()
 
+    private val _contactGreetings = MutableStateFlow<Map<String, String>>(emptyMap())
+    val contactGreetings: StateFlow<Map<String, String>> = _contactGreetings.asStateFlow()
+
     init {
         ensureDirectory()
         syncBuiltInProfilesIfUnedited()
-        _contactSelections.value = loadContactSelections()
+        _contactSelections.value = loadContactMap(KEY_CONTACT_SELECTIONS)
+        _contactGreetings.value = loadContactMap(KEY_CONTACT_GREETINGS)
         reloadProfiles()
     }
 
@@ -145,7 +149,8 @@ class ReplyProfileRepository(
                     isEnabled = id !in disabledIds,
                     dualDraft = parsed.dualDraft,
                     isSyncedFromGitHub = id in syncedIds,
-                    branches = parsed.branches
+                    branches = parsed.branches,
+                    templates = parsed.templates
                 )
             }
             .orEmpty()
@@ -212,7 +217,8 @@ class ReplyProfileRepository(
                 isEnabled = true,
                 dualDraft = parsed.dualDraft,
                 isSyncedFromGitHub = false,
-                branches = parsed.branches
+                branches = parsed.branches,
+                templates = parsed.templates
             )
         return Result.success(saved)
     }
@@ -405,6 +411,7 @@ class ReplyProfileRepository(
         return _contactSelections.value[contactKey] ?: PROFILE_AUTO
     }
 
+    @Synchronized
     fun setContactProfileSelection(contactKey: String, selection: String) {
         if (contactKey.isBlank()) return
         val updated = _contactSelections.value.toMutableMap()
@@ -416,15 +423,77 @@ class ReplyProfileRepository(
         saveContactSelections(updated)
     }
 
+    @Synchronized
     fun removeContactSelection(contactKey: String) {
-        if (contactKey !in _contactSelections.value) return
-        val updated = _contactSelections.value.toMutableMap()
-        updated.remove(contactKey)
-        saveContactSelections(updated)
+        if (contactKey in _contactSelections.value) {
+            val updated = _contactSelections.value.toMutableMap()
+            updated.remove(contactKey)
+            saveContactSelections(updated)
+        }
+        if (contactKey in _contactGreetings.value) {
+            val updatedGreetings = _contactGreetings.value.toMutableMap()
+            updatedGreetings.remove(contactKey)
+            saveContactGreetings(updatedGreetings)
+        }
     }
 
+    @Synchronized
     fun clearAllContactSelections() {
         saveContactSelections(emptyMap())
+        saveContactGreetings(emptyMap())
+    }
+
+    fun getContactGreeting(contactKey: String): String {
+        return _contactGreetings.value[contactKey]
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: DEFAULT_GREETING
+    }
+
+    fun hasExplicitContactGreeting(contactKey: String): Boolean {
+        return !_contactGreetings.value[contactKey].isNullOrBlank()
+    }
+
+    @Synchronized
+    fun setContactGreeting(contactKey: String, greeting: String) {
+        if (contactKey.isBlank()) return
+        val clean = normalizeGreetingInput(greeting)
+        val updated = _contactGreetings.value.toMutableMap()
+        if (clean.isEmpty()) {
+            updated.remove(contactKey)
+        } else {
+            updated[contactKey] = clean
+        }
+        saveContactGreetings(updated)
+    }
+
+    @Synchronized
+    fun mergeContactMetadata(oldKey: String, targetKey: String) {
+        if (oldKey.isBlank() || targetKey.isBlank() || oldKey == targetKey) return
+
+        val currentSelections = _contactSelections.value
+        if (oldKey in currentSelections) {
+            val updatedSelections = currentSelections.toMutableMap()
+            val oldSelection = updatedSelections.remove(oldKey)
+            val targetSelection = updatedSelections[targetKey]
+            if (targetSelection.isNullOrBlank() || targetSelection == PROFILE_AUTO) {
+                if (!oldSelection.isNullOrBlank() && oldSelection != PROFILE_AUTO) {
+                    updatedSelections[targetKey] = oldSelection
+                }
+            }
+            saveContactSelections(updatedSelections)
+        }
+
+        val currentGreetings = _contactGreetings.value
+        if (oldKey in currentGreetings) {
+            val updatedGreetings = currentGreetings.toMutableMap()
+            val oldGreeting = updatedGreetings.remove(oldKey)
+            val targetGreeting = updatedGreetings[targetKey]
+            if (targetGreeting.isNullOrBlank() && !oldGreeting.isNullOrBlank()) {
+                updatedGreetings[targetKey] = oldGreeting
+            }
+            saveContactGreetings(updatedGreetings)
+        }
     }
 
     fun buildShareIntent(profile: ReplyProfile): Intent {
@@ -439,8 +508,8 @@ class ReplyProfileRepository(
         }
     }
 
-    private fun loadContactSelections(): Map<String, String> {
-        val raw = prefs.getString(KEY_CONTACT_SELECTIONS, null).orEmpty()
+    private fun loadContactMap(prefKey: String): Map<String, String> {
+        val raw = prefs.getString(prefKey, null).orEmpty()
         if (raw.isBlank()) return emptyMap()
         return runCatching {
             val obj = JSONObject(raw)
@@ -464,9 +533,20 @@ class ReplyProfileRepository(
         _contactSelections.value = map.toMap()
     }
 
+    private fun saveContactGreetings(map: Map<String, String>) {
+        val obj = JSONObject()
+        map.forEach { (k, v) -> obj.put(k, v) }
+        prefs.edit().putString(KEY_CONTACT_GREETINGS, obj.toString()).apply()
+        _contactGreetings.value = map.toMap()
+    }
+
     companion object {
         const val PROFILE_AUTO = "__auto__"
         const val PROFILE_NONE = "__none__"
+        const val DEFAULT_GREETING = "Kak"
+        val PRESET_GREETINGS = listOf("Kak", "Pak", "Bu", "Mas", "Mbak")
+        private val CONTACT_PREFIX_GREETING_REGEX =
+            Regex("^(pak|bu|mas|mbak)(?:\\.|\\s|$)", RegexOption.IGNORE_CASE)
         private const val PROFILES_DIR_NAME = "profil"
         private const val PREFS_NAME = "asistenchat_reply_profiles"
         private const val KEY_BUILT_IN_SEEDED = "builtin_seeded_v1"
@@ -476,6 +556,7 @@ class ReplyProfileRepository(
         private const val KEY_SYNCED_IDS = "synced_profile_ids"
         private const val KEY_DISABLED_IDS = "disabled_profile_ids"
         private const val KEY_CONTACT_SELECTIONS = "contact_profile_selections_json"
+        private const val KEY_CONTACT_GREETINGS = "contact_greetings_json"
         private const val KEY_GITHUB_REPO = "github_sync_repo"
         private const val KEY_GITHUB_BRANCH = "github_sync_branch"
         private const val KEY_GITHUB_LAST_SUMMARY = "github_sync_last_summary"
@@ -504,6 +585,24 @@ class ReplyProfileRepository(
         """.trimIndent().trim()
 
         private val LEGACY_KERJA_V1_HASH: String by lazy { sha256(LEGACY_KERJA_V1_MARKDOWN) }
+
+        fun suggestGreetingForContactName(senderName: String): String? {
+            val match = CONTACT_PREFIX_GREETING_REGEX.find(senderName.trim()) ?: return null
+            return when (match.groupValues[1].lowercase()) {
+                "pak" -> "Pak"
+                "bu" -> "Bu"
+                "mas" -> "Mas"
+                "mbak" -> "Mbak"
+                else -> null
+            }
+        }
+
+        fun normalizeGreetingInput(raw: String): String {
+            val collapsed = raw.trim().replace(Regex("\\s+"), " ").take(32)
+            if (collapsed.isEmpty()) return ""
+            val preset = PRESET_GREETINGS.firstOrNull { it.equals(collapsed, ignoreCase = true) }
+            return preset ?: collapsed
+        }
 
         private fun sha256(text: String): String {
             val digest = MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8))

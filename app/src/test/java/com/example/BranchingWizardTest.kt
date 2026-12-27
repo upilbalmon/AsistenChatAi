@@ -83,7 +83,8 @@ class BranchingWizardTest {
             isBuiltIn = false,
             isEnabled = true,
             dualDraft = p.dualDraft,
-            branches = p.branches
+            branches = p.branches,
+            templates = p.templates
         )
     }
 
@@ -178,7 +179,7 @@ class BranchingWizardTest {
     }
 
     @Test
-    fun statusWithoutBranchUsesDefaultPertanyaanAndTotalStepsCappedAt5() {
+    fun statusWithoutBranchUsesDefaultPertanyaanAndTotalStepsCappedAt6() {
         val longBranchMd = """
             ---
             name: Servis Panjang
@@ -214,11 +215,67 @@ class BranchingWizardTest {
         val quickSubmit = initial.withSelectedOptionAndAdvance("Belum dicek", null)
         assertTrue(quickSubmit is WizardStepOutcome.Submit)
 
-        // Jalur dengan >4 pertanyaan lanjutan tetap dibatasi maksimal 5 langkah total
+        // Jalur dengan >5 pertanyaan lanjutan tetap dibatasi maksimal 6 langkah total
         val cappedBranch = (initial.withSelectedOptionAndAdvance("Ribet", null) as WizardStepOutcome.Updated).state
         assertEquals("Ribet", cappedBranch.activeBranchName)
-        assertEquals(5, cappedBranch.totalSteps)
-        assertEquals(listOf("Status?", "Lanjutan satu?", "Lanjutan dua?", "Lanjutan tiga?", "Lanjutan empat?"), cappedBranch.steps.map { it.text })
+        assertEquals(6, cappedBranch.totalSteps)
+        assertEquals(
+            listOf("Status?", "Lanjutan satu?", "Lanjutan dua?", "Lanjutan tiga?", "Lanjutan empat?", "Lanjutan lima?"),
+            cappedBranch.steps.map { it.text }
+        )
+    }
+
+    @Test
+    fun sudahDicekBranchDisplaysKonfirmasiAsStepSix() {
+        val sixStepSudahDicekMd = """
+            ---
+            name: Servis HP 6 Langkah
+            pemicu: servis, hp, lcd
+            ---
+            # Gaya
+            Ramah ala CS konter servis.
+            # Pertanyaan
+            1. Status servis? | Belum dicek; Sudah dicek
+            # Jalur: Sudah dicek
+            1. Hasil pengecekan? | LCD rusak; Baterai soak
+            2. Estimasi biaya? | 250rb; 400rb
+            3. Estimasi waktu? | 1 hari; 2 hari
+            4. Risiko tindakan? | Data bisa hilang; Aman
+            5. Konfirmasi lanjut? | Minta konfirmasi dulu; Langsung kerjakan
+            # Templat: Sudah dicek
+            Hasil: {2}. Biaya: {3}. Waktu: {4}. Risiko: {5}.
+            ?6=Minta konfirmasi dulu: Mohon konfirmasi dulu ya Kak.
+            # Aturan
+            - Jangan mengarang harga.
+        """.trimIndent()
+
+        val profile = parseProfile(sixStepSudahDicekMd)
+        val analysis = ReplyProfileMatcher.analyzeQuestions(profile, emptyList())
+        var state = ProfileWizardState.openFor(profile, AiWritingAction.GenerateReply, analysis)
+
+        state = (state.withSelectedOptionAndAdvance("Sudah dicek", null) as WizardStepOutcome.Updated).state
+        assertEquals(6, state.totalSteps)
+        assertEquals(6, state.steps[5].number)
+        assertEquals("Konfirmasi lanjut?", state.steps[5].text)
+
+        state = (state.withSelectedOptionAndAdvance("LCD rusak", null) as WizardStepOutcome.Updated).state
+        state = (state.withSelectedOptionAndAdvance("250rb", null) as WizardStepOutcome.Updated).state
+        state = (state.withSelectedOptionAndAdvance("1 hari", null) as WizardStepOutcome.Updated).state
+        state = (state.withSelectedOptionAndAdvance("Aman", null) as WizardStepOutcome.Updated).state
+
+        assertEquals(6, state.stepNumberDisplay)
+        assertEquals(6, state.totalSteps)
+        assertEquals("Konfirmasi lanjut?", state.currentQuestion?.text)
+
+        val submit = state.withSelectedOptionAndAdvance("Minta konfirmasi dulu", null)
+        assertTrue(submit is WizardStepOutcome.Submit)
+        val submission = (submit as WizardStepOutcome.Submit).submission
+        assertEquals("Minta konfirmasi dulu", submission.profileAnswers[6])
+        val rendered = com.example.service.TemplateDraftRenderer.render(
+            profile.findTemplateLines("Sudah dicek")!!,
+            submission.profileAnswers
+        )
+        assertTrue(rendered.contains("Mohon konfirmasi dulu ya Kak."))
     }
 
     @Test

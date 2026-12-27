@@ -6,6 +6,7 @@ import android.app.RemoteInput
 import android.content.Context
 import android.content.Intent
 import android.os.Bundle
+import androidx.room.withTransaction
 import com.example.data.AiApiClient
 import com.example.data.AppPreferencesRepository
 import com.example.data.ChatDatabase
@@ -24,18 +25,34 @@ class AppContainer(context: Context) {
     val appContext: Context = context.applicationContext
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    private val maintenancePrefs =
+        appContext.getSharedPreferences(MAINTENANCE_PREFS_NAME, Context.MODE_PRIVATE)
+
     val secureKeyStore = SecureKeyStore(appContext)
     val preferencesRepository = AppPreferencesRepository(appContext, secureKeyStore)
     val replyProfileRepository = ReplyProfileRepository(appContext)
     val gitHubProfileSyncClient = GitHubProfileSyncClient()
     private val database = ChatDatabase.getInstance(appContext)
-    val chatRepository = ChatRepository(database.chatMessageDao())
     val aiApiClient = AiApiClient()
     val aiAssistantService = AiAssistantService(aiApiClient)
     val replyActionStore = ReplyActionStore()
+    val chatRepository = ChatRepository(
+        dao = database.chatMessageDao(),
+        aliasDao = database.contactAliasDao(),
+        runInTransaction = { block -> database.withTransaction { block() } },
+        isSplitRepairDone = { maintenancePrefs.getBoolean(KEY_SPLIT_THREADS_REPAIRED_V1, false) },
+        markSplitRepairDone = {
+            maintenancePrefs.edit().putBoolean(KEY_SPLIT_THREADS_REPAIRED_V1, true).apply()
+        },
+        onContactMerged = { oldKey, targetKey ->
+            replyActionStore.mergeContact(oldKey, targetKey)
+            replyProfileRepository.mergeContactMetadata(oldKey, targetKey)
+        }
+    )
 
     init {
         appScope.launch {
+            chatRepository.repairSplitConversationsIfNeeded()
             chatRepository.pruneOldMessages()
         }
     }
@@ -61,6 +78,11 @@ class AppContainer(context: Context) {
         } catch (_: Exception) {
             false
         }
+    }
+
+    companion object {
+        private const val MAINTENANCE_PREFS_NAME = "asistenchat_maintenance"
+        private const val KEY_SPLIT_THREADS_REPAIRED_V1 = "split_threads_repaired_v1"
     }
 }
 

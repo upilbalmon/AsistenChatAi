@@ -47,6 +47,9 @@
     <string name="room_ai_bar_regenerate">Buat ulang</string>
     <string name="room_ai_bar_restore">Kembalikan teks asal</string>
     <string name="room_ai_generating">Menyusun draf dengan AI…</string>
+    <string name="room_template_bar_label">Draf Templat · Profil: %1$s · Tanpa AI</string>
+    <string name="room_template_polish">Haluskan dengan AI</string>
+    <string name="room_template_restore">Kembalikan</string>
     <string name="room_send_failed_copied">Gagal kirim lewat notifikasi. Teks disalin &amp; membuka %1$s.</string>
     <string name="room_send_failed_no_wa">Gagal kirim &amp; aplikasi WhatsApp tidak ditemukan. Teks sudah disalin.</string>
     <string name="room_send_failed_status">Belum terkirim, teks sudah disalin</string>
@@ -140,7 +143,7 @@
     <string name="profile_empty_list">Belum ada profil. Impor file .md dengan front matter name/pemicu serta bagian # Gaya, # Pertanyaan, dan # Aturan.</string>
     <string name="profile_delete_confirm_title">Hapus Profil Ini?</string>
     <string name="profile_delete_confirm_desc">Profil %1$s akan dihapus dari perangkat ini. Kontak yang memakainya akan kembali ke mode Otomatis.</string>
-    <string name="profile_editor_hint">Wajib: front matter (name, pemicu; opsional: dua_draf: true) serta bagian # Gaya, # Pertanyaan (nomor. teks | pilihan; pilihan), dan # Aturan.</string>
+    <string name="profile_editor_hint">Wajib: front matter (name, pemicu; opsional: dua_draf: true) serta bagian # Gaya, # Pertanyaan, # Aturan; opsional # Jalur: &lt;pilihan&gt; dan # Templat: &lt;status&gt;.</string>
     <string name="cd_edit_profile">Edit profil %1$s</string>
     <string name="cd_share_profile">Bagikan profil %1$s</string>
     <string name="cd_delete_profile">Hapus profil %1$s</string>
@@ -192,4 +195,18 @@
     <string name="wizard_unchecked_hint">Memilih \"Belum dicek\" akan langsung membuat draf.</string>
     <string name="wizard_ready_title">Siap membuat draf</string>
     <string name="wizard_ready_desc">Semua pertanyaan profil sudah terjawab di chat. Tekan Langsung buat untuk menyusun draf.</string>
+    <string name="wizard_generate_with_ai">Buat dengan AI</string>
+    <string name="wizard_multi_select_hint">Boleh pilih lebih dari satu atau tambah isian bebas, lalu tekan Lanjut.</string>
+
+    <!-- Sapaan per Kontak -->
+    <string name="greeting_chip_format">Sapaan: %1$s</string>
+    <string name="greeting_picker_title">Pilih Sapaan</string>
+    <string name="greeting_picker_subtitle">Disimpan per kontak dan dipakai untuk {sapaan} di templat, draf AI, maupun penghalusan AI.</string>
+    <string name="greeting_sheet_suggestion_note">Nama kontak diawali \"%1$s\" — disarankan memakai sapaan \"%1$s\".</string>
+    <string name="greeting_suggestion_banner">Nama kontak diawali \"%1$s\". Pakai sapaan \"%1$s\"?</string>
+    <string name="greeting_suggestion_apply">Pakai %1$s</string>
+    <string name="cd_dismiss_greeting_suggestion">Tetap pakai sapaan bawaan</string>
+    <string name="greeting_custom_label">Atau isian sendiri</string>
+    <string name="greeting_custom_hint">Contoh: Bos, Om, Kakak, Dok…</string>
+    <string name="greeting_custom_save">Pakai Sapaan Ini</string>
 </resources>

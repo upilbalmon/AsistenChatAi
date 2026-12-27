@@ -27,9 +27,11 @@ class ReplyActionStore(
         action: Notification.Action,
         phoneNumber: String? = null,
         contactIdentity: String? = null,
-        notificationTimestampMs: Long = 0L
+        notificationTimestampMs: Long = 0L,
+        contactKeyOverride: String? = null
     ): Boolean {
-        val key = ChatRepository.buildContactKey(packageName, senderName, contactIdentity)
+        val key = contactKeyOverride?.takeIf { it.isNotBlank() }
+            ?: ChatRepository.buildContactKey(packageName, senderName, contactIdentity)
         val cleanPhone = WhatsAppLaunchHelper.extractPhoneNumber(phoneNumber)
             ?: WhatsAppLaunchHelper.extractPhoneNumber(senderName)
         val effectiveTimestamp = if (notificationTimestampMs > 0L) notificationTimestampMs else clock()
@@ -53,6 +55,39 @@ class ReplyActionStore(
         return true
     }
 
+    @Synchronized
+    fun mergeContact(oldKey: String, targetKey: String) {
+        if (oldKey.isBlank() || targetKey.isBlank() || oldKey == targetKey) return
+
+        val oldPhone = phoneByContact.remove(oldKey)?.takeIf { it.isNotBlank() }
+        val existingTargetPhone = phoneByContact[targetKey]?.takeIf { it.isNotBlank() }
+        val resolvedPhone = existingTargetPhone ?: oldPhone
+        if (!resolvedPhone.isNullOrBlank()) {
+            phoneByContact[targetKey] = resolvedPhone
+        }
+
+        val oldAction = actionsByContact.remove(oldKey)
+        if (oldAction != null) {
+            val targetAction = actionsByContact[targetKey]
+            val chosen = when {
+                targetAction == null -> oldAction
+                oldAction.capturedAtMs > targetAction.capturedAtMs -> oldAction
+                else -> targetAction
+            }
+            val finalPhone = chosen.phoneNumber?.takeIf { it.isNotBlank() } ?: resolvedPhone
+            actionsByContact[targetKey] = if (finalPhone != chosen.phoneNumber) {
+                chosen.copy(phoneNumber = finalPhone)
+            } else {
+                chosen
+            }
+        } else if (!resolvedPhone.isNullOrBlank()) {
+            val targetAction = actionsByContact[targetKey]
+            if (targetAction != null && targetAction.phoneNumber.isNullOrBlank()) {
+                actionsByContact[targetKey] = targetAction.copy(phoneNumber = resolvedPhone)
+            }
+        }
+    }
+
     fun get(contactKey: String): StoredReplyAction? = actionsByContact[contactKey]
 
     fun getPhoneNumber(contactKey: String, senderNameFallback: String): String? {
@@ -61,11 +96,13 @@ class ReplyActionStore(
             ?: WhatsAppLaunchHelper.extractPhoneNumber(senderNameFallback)
     }
 
+    @Synchronized
     fun remove(contactKey: String) {
         actionsByContact.remove(contactKey)
         phoneByContact.remove(contactKey)
     }
 
+    @Synchronized
     fun clear() {
         actionsByContact.clear()
         phoneByContact.clear()

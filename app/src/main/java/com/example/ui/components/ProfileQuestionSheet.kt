@@ -11,6 +11,8 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -228,11 +230,11 @@ private fun ProfileOptionRow(
 }
 
 /**
- * Wizard pertanyaan profil (panel bawah, satu pertanyaan per langkah, maks. 5 langkah).
+ * Wizard pertanyaan profil (panel bawah, satu pertanyaan per langkah, maks. 6 langkah).
  * Semua state disimpan di ViewModel agar jawaban dan langkah tidak hilang saat Kembali
  * maupun saat layar diputar.
  */
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ProfileQuestionSheet(
     wizardState: ProfileWizardState,
@@ -243,6 +245,7 @@ fun ProfileQuestionSheet(
     onBack: () -> Unit,
     onSkip: () -> Unit,
     onGenerateNow: () -> Unit,
+    onGenerateWithAi: () -> Unit = {},
     onCancel: () -> Unit,
     onToggleDualDraft: (Boolean) -> Unit,
     onToggleComplexSection: () -> Unit,
@@ -388,6 +391,7 @@ fun ProfileQuestionSheet(
                 ) { (_, stepIdx, _) ->
                     val stepQuestion = wizardState.steps.getOrNull(stepIdx) ?: currentQuestion
                     val savedValue = wizardState.answers[stepQuestion.number].orEmpty()
+                    val multiSelected = wizardState.selectedMultiOptions[stepQuestion.number].orEmpty()
                     val hasUncheckedOption = ReplyProfileMatcher.isStatusQuestion(stepQuestion) &&
                         stepQuestion.options.any { opt ->
                             ReplyProfileMatcher.isUncheckedStatusAnswer(stepQuestion, opt) &&
@@ -396,13 +400,20 @@ fun ProfileQuestionSheet(
 
                     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                         Text(
-                            text = stepQuestion.text,
+                            text = stepQuestion.displayText,
                             style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.testTag("wizard_question_title")
                         )
 
-                        if (hasUncheckedOption) {
+                        if (stepQuestion.allowMultiple) {
+                            Text(
+                                text = stringResource(R.string.wizard_multi_select_hint),
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("wizard_multi_select_hint")
+                            )
+                        } else if (hasUncheckedOption) {
                             Text(
                                 text = stringResource(R.string.wizard_unchecked_hint),
                                 style = MaterialTheme.typography.bodySmall,
@@ -410,17 +421,39 @@ fun ProfileQuestionSheet(
                             )
                         }
 
-                        // Ketuk pilihan langsung lanjut ke langkah berikutnya
                         if (stepQuestion.options.isNotEmpty()) {
-                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                                stepQuestion.options.forEachIndexed { optIdx, option ->
-                                    val isSelected = savedValue.equals(option, ignoreCase = true)
-                                    WizardOptionCard(
-                                        label = option,
-                                        isSelected = isSelected,
-                                        testTag = "wizard_option_${stepQuestion.number}_$optIdx",
-                                        onClick = { onSelectOption(option) }
-                                    )
+                            if (stepQuestion.allowMultiple) {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("wizard_multi_chip_group_${stepQuestion.number}")
+                                ) {
+                                    stepQuestion.options.forEachIndexed { optIdx, option ->
+                                        val isSelected = multiSelected.any {
+                                            it.trim().equals(option.trim(), ignoreCase = true)
+                                        }
+                                        WizardMultiOptionChip(
+                                            label = option,
+                                            isSelected = isSelected,
+                                            testTag = "wizard_option_${stepQuestion.number}_$optIdx",
+                                            onClick = { onSelectOption(option) }
+                                        )
+                                    }
+                                }
+                            } else {
+                                // Ketuk pilihan pada pertanyaan satu pilihan langsung lanjut ke langkah berikutnya
+                                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    stepQuestion.options.forEachIndexed { optIdx, option ->
+                                        val isSelected = savedValue.equals(option, ignoreCase = true)
+                                        WizardOptionCard(
+                                            label = option,
+                                            isSelected = isSelected,
+                                            testTag = "wizard_option_${stepQuestion.number}_$optIdx",
+                                            onClick = { onSelectOption(option) }
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -510,6 +543,26 @@ fun ProfileQuestionSheet(
                         contentDescription = null,
                         modifier = Modifier.size(18.dp)
                     )
+                }
+            }
+
+            if (wizardState.isComplexMessage || complexState.analysis?.isComplex == true) {
+                OutlinedButton(
+                    onClick = onGenerateWithAi,
+                    enabled = !complexState.isCheckingConflicts,
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 48.dp)
+                        .testTag("wizard_generate_with_ai_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(stringResource(R.string.wizard_generate_with_ai))
                 }
             }
 
@@ -721,6 +774,62 @@ private fun WizardOptionCard(
                     modifier = Modifier.size(18.dp)
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun WizardMultiOptionChip(
+    label: String,
+    isSelected: Boolean,
+    testTag: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        modifier = Modifier
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(50))
+            .clickable(onClick = onClick)
+            .testTag(testTag),
+        shape = RoundedCornerShape(50),
+        color = if (isSelected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+        },
+        border = BorderStroke(
+            width = if (isSelected) 1.5.dp else 1.dp,
+            color = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.outlineVariant
+            }
+        )
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (isSelected) {
+                Icon(
+                    imageVector = Icons.Filled.Check,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+            }
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Medium
+                ),
+                color = if (isSelected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                }
+            )
         }
     }
 }

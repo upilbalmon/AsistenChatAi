@@ -21,6 +21,8 @@ object ReplyProfileParser {
     private val QUESTION_REGEX = Regex("^(\\d+)\\.\\s+(.+)$")
     private val HEADING_REGEX = Regex("^#\\s+(.+)$")
     private val BRANCH_HEADING_REGEX = Regex("^jalur\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val TEMPLATE_HEADING_REGEX = Regex("^templat\\s*:\\s*(.*)$", RegexOption.IGNORE_CASE)
+    private val TEMPLATE_CONDITIONAL_REGEX = Regex("^\\?(\\d+)\\s*(!=|=)\\s*([^:]+):(.*)$")
     private val FORBIDDEN_FRONT_MATTER_KEYS = setOf(
         "api_key",
         "apikey",
@@ -128,40 +130,67 @@ object ReplyProfileParser {
             .filter { it.isNotEmpty() }
             .distinct()
 
-        // Parsing bagian # Gaya, # Pertanyaan, # Aturan, serta # Jalur: <pilihan>
+        // Parsing bagian # Gaya, # Pertanyaan, # Aturan, serta # Jalur: <pilihan> dan # Templat: <status>
         val sections = linkedMapOf<String, MutableList<String>>()
         val branchSections = linkedMapOf<String, MutableList<String>>()
+        val templateSections = linkedMapOf<String, MutableList<String>>()
         var currentStandardSection: String? = null
         var currentBranchName: String? = null
+        var currentTemplateName: String? = null
 
         for (line in bodyLines) {
             val headingMatch = HEADING_REGEX.matchEntire(line.trim())
             if (headingMatch != null) {
                 val rawHeading = headingMatch.groupValues[1].trim()
                 val branchMatch = BRANCH_HEADING_REGEX.matchEntire(rawHeading)
-                if (branchMatch != null) {
-                    val branchName = branchMatch.groupValues[1].trim()
-                    if (branchName.isEmpty()) {
-                        return ReplyProfileParseResult.Error(
-                            "Nama jalur setelah '# Jalur:' tidak boleh kosong."
-                        )
+                val templateMatch = TEMPLATE_HEADING_REGEX.matchEntire(rawHeading)
+                when {
+                    branchMatch != null -> {
+                        val branchName = branchMatch.groupValues[1].trim()
+                        if (branchName.isEmpty()) {
+                            return ReplyProfileParseResult.Error(
+                                "Nama jalur setelah '# Jalur:' tidak boleh kosong."
+                            )
+                        }
+                        if (branchSections.keys.any { it.equals(branchName, ignoreCase = true) }) {
+                            return ReplyProfileParseResult.Error(
+                                "Jalur '$branchName' ditulis lebih dari satu kali."
+                            )
+                        }
+                        currentBranchName = branchName
+                        currentTemplateName = null
+                        currentStandardSection = null
+                        branchSections[branchName] = mutableListOf()
                     }
-                    if (branchSections.keys.any { it.equals(branchName, ignoreCase = true) }) {
-                        return ReplyProfileParseResult.Error(
-                            "Jalur '$branchName' ditulis lebih dari satu kali."
-                        )
+                    templateMatch != null -> {
+                        val templateName = templateMatch.groupValues[1].trim()
+                        if (templateName.isEmpty()) {
+                            return ReplyProfileParseResult.Error(
+                                "Nama status setelah '# Templat:' tidak boleh kosong."
+                            )
+                        }
+                        if (templateSections.keys.any { it.equals(templateName, ignoreCase = true) }) {
+                            return ReplyProfileParseResult.Error(
+                                "Templat '$templateName' ditulis lebih dari satu kali."
+                            )
+                        }
+                        currentTemplateName = templateName
+                        currentBranchName = null
+                        currentStandardSection = null
+                        templateSections[templateName] = mutableListOf()
                     }
-                    currentBranchName = branchName
-                    currentStandardSection = null
-                    branchSections[branchName] = mutableListOf()
-                } else {
-                    val heading = rawHeading.lowercase()
-                    currentStandardSection = heading
-                    currentBranchName = null
-                    sections.getOrPut(heading) { mutableListOf() }
+                    else -> {
+                        val heading = rawHeading.lowercase()
+                        currentStandardSection = heading
+                        currentBranchName = null
+                        currentTemplateName = null
+                        sections.getOrPut(heading) { mutableListOf() }
+                    }
                 }
             } else if (currentBranchName != null) {
                 branchSections.getValue(currentBranchName).add(line)
+            } else if (currentTemplateName != null) {
+                templateSections.getValue(currentTemplateName).add(line)
             } else if (currentStandardSection != null) {
                 sections.getValue(currentStandardSection).add(line)
             }
@@ -187,9 +216,9 @@ object ReplyProfileParser {
         val questions = parseQuestionSection(questionLines, branchLabel = null)
             .getOrElse { return ReplyProfileParseResult.Error(it.message ?: "Format pertanyaan tidak valid.") }
 
+        val firstOptions = questions.firstOrNull()?.options.orEmpty()
         val branches = linkedMapOf<String, List<ProfileQuestion>>()
         if (branchSections.isNotEmpty()) {
-            val firstOptions = questions.firstOrNull()?.options.orEmpty()
             if (questions.isEmpty() || firstOptions.isEmpty()) {
                 return ReplyProfileParseResult.Error(
                     "Bagian '# Pertanyaan' harus memiliki pertanyaan pertama dengan pilihan untuk memakai '# Jalur:'."
@@ -207,6 +236,25 @@ object ReplyProfileParser {
             }
         }
 
+        val templates = linkedMapOf<String, List<String>>()
+        if (templateSections.isNotEmpty()) {
+            if (questions.isEmpty() || firstOptions.isEmpty()) {
+                return ReplyProfileParseResult.Error(
+                    "Bagian '# Pertanyaan' harus memiliki pertanyaan pertama dengan pilihan untuk memakai '# Templat:'."
+                )
+            }
+            for ((rawTemplateName, rawTemplateLines) in templateSections) {
+                val matchingOption = firstOptions.firstOrNull {
+                    it.trim().equals(rawTemplateName.trim(), ignoreCase = true)
+                } ?: return ReplyProfileParseResult.Error(
+                    "Nama status templat '$rawTemplateName' harus sama dengan salah satu pilihan di pertanyaan pertama."
+                )
+                val parsedTemplateLines = parseTemplateSection(rawTemplateLines, matchingOption)
+                    .getOrElse { return ReplyProfileParseResult.Error(it.message ?: "Format templat tidak valid.") }
+                templates[matchingOption] = parsedTemplateLines
+            }
+        }
+
         return ReplyProfileParseResult.Success(
             ParsedReplyProfile(
                 name = cleanName,
@@ -216,9 +264,41 @@ object ReplyProfileParser {
                 rulesText = rulesText,
                 rawMarkdown = normalized.trim() + "\n",
                 dualDraft = dualDraft,
-                branches = branches
+                branches = branches,
+                templates = templates
             )
         )
+    }
+
+    private fun parseTemplateSection(
+        lines: List<String>,
+        statusLabel: String
+    ): Result<List<String>> {
+        val cleaned = lines.map { it.trim() }.filter { it.isNotEmpty() }
+        if (cleaned.isEmpty()) {
+            return Result.failure(
+                IllegalArgumentException("Bagian '# Templat: $statusLabel' tidak boleh kosong.")
+            )
+        }
+        for (line in cleaned) {
+            if (line.startsWith("?")) {
+                val match = TEMPLATE_CONDITIONAL_REGEX.matchEntire(line)
+                    ?: return Result.failure(
+                        IllegalArgumentException(
+                            "Format syarat templat tidak valid pada '# Templat: $statusLabel': '$line'. Gunakan '?nomor=Pilihan: kalimat' atau '?nomor!=Pilihan: kalimat'."
+                        )
+                    )
+                val targetValue = match.groupValues[3].trim()
+                if (targetValue.isEmpty()) {
+                    return Result.failure(
+                        IllegalArgumentException(
+                            "Pilihan pembanding pada baris templat '$line' tidak boleh kosong."
+                        )
+                    )
+                }
+            }
+        }
+        return Result.success(cleaned)
     }
 
     private fun parseQuestionSection(
@@ -242,7 +322,9 @@ object ReplyProfileParser {
                 )
             val remainder = match.groupValues[2].trim()
             val parts = remainder.split("|", limit = 2)
-            val questionText = parts[0].trim()
+            val rawQuestionText = parts[0].trim()
+            val isMultiSelect = ProfileQuestion.containsMultiSelectMarker(rawQuestionText)
+            val questionText = ProfileQuestion.stripMultiSelectMarker(rawQuestionText)
             if (questionText.isEmpty()) {
                 return Result.failure(
                     IllegalArgumentException("Teks pertanyaan nomor $number$scope tidak boleh kosong.")
@@ -260,7 +342,8 @@ object ReplyProfileParser {
                 ProfileQuestion(
                     number = number,
                     text = questionText,
-                    options = options
+                    options = options,
+                    allowMultiple = isMultiSelect
                 )
             )
         }
@@ -314,7 +397,7 @@ object ReplyProfileParser {
  * yang sudah terjawab di riwayat chat (maksimal 10 pesan terakhir).
  */
 object ReplyProfileMatcher {
-    const val MAX_WIZARD_STEPS = 5
+    const val MAX_WIZARD_STEPS = 6
 
     private val NON_WORD_REGEX = Regex("[^a-z0-9]+")
     private val STOPWORDS = setOf(

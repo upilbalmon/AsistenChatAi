@@ -288,8 +288,13 @@ fun ReplyProfilesCard(
                                     } else {
                                         ""
                                     }
+                                    val templateSuffix = if (profile.templates.isNotEmpty()) {
+                                        " · ${profile.templates.size} templat"
+                                    } else {
+                                        ""
+                                    }
                                     Text(
-                                        text = "${profile.fileName} · ${profile.questions.size} pertanyaan$branchSuffix",
+                                        text = "${profile.fileName} · ${profile.questions.size} pertanyaan$branchSuffix$templateSuffix",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

@@ -3,8 +3,29 @@ package com.example.model
 data class ProfileQuestion(
     val number: Int,
     val text: String,
-    val options: List<String> = emptyList()
-)
+    val options: List<String> = emptyList(),
+    val allowMultiple: Boolean = containsMultiSelectMarker(text)
+) {
+    val displayText: String
+        get() = stripMultiSelectMarker(text)
+
+    companion object {
+        private val MULTI_SELECT_MARKER_REGEX =
+            Regex("\\(\\s*bisa\\s+lebih\\s+dari\\s+satu\\s*\\)", RegexOption.IGNORE_CASE)
+
+        fun containsMultiSelectMarker(raw: String): Boolean =
+            MULTI_SELECT_MARKER_REGEX.containsMatchIn(raw)
+
+        fun stripMultiSelectMarker(raw: String): String {
+            if (!MULTI_SELECT_MARKER_REGEX.containsMatchIn(raw)) return raw.trim()
+            return raw
+                .replace(MULTI_SELECT_MARKER_REGEX, "")
+                .replace(Regex("\\s+([?!.,:])"), "$1")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+        }
+    }
+}
 
 data class ReplyProfile(
     val id: String,
@@ -19,7 +40,8 @@ data class ReplyProfile(
     val isEnabled: Boolean = true,
     val dualDraft: Boolean = false,
     val isSyncedFromGitHub: Boolean = false,
-    val branches: Map<String, List<ProfileQuestion>> = emptyMap()
+    val branches: Map<String, List<ProfileQuestion>> = emptyMap(),
+    val templates: Map<String, List<String>> = emptyMap()
 ) {
     fun findBranchKey(optionText: String): String? {
         val target = optionText.trim()
@@ -31,6 +53,17 @@ data class ReplyProfile(
         val key = findBranchKey(optionText) ?: return null
         return branches[key]
     }
+
+    fun findTemplateKey(statusText: String): String? {
+        val target = statusText.trim()
+        if (target.isEmpty()) return null
+        return templates.keys.firstOrNull { it.trim().equals(target, ignoreCase = true) }
+    }
+
+    fun findTemplateLines(statusText: String): List<String>? {
+        val key = findTemplateKey(statusText) ?: return null
+        return templates[key]
+    }
 }
 
 data class ParsedReplyProfile(
@@ -41,7 +74,8 @@ data class ParsedReplyProfile(
     val rulesText: String,
     val rawMarkdown: String,
     val dualDraft: Boolean = false,
-    val branches: Map<String, List<ProfileQuestion>> = emptyMap()
+    val branches: Map<String, List<ProfileQuestion>> = emptyMap(),
+    val templates: Map<String, List<String>> = emptyMap()
 )
 
 sealed interface ReplyProfileParseResult {

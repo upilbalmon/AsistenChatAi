@@ -88,6 +88,8 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
     val complexAnalysisState by viewModel.complexAnalysisState.collectAsStateWithLifecycle()
     val wizardState by viewModel.wizardState.collectAsStateWithLifecycle()
     val activeContactProfileSelection by viewModel.activeContactProfileSelection.collectAsStateWithLifecycle()
+    val activeContactGreeting by viewModel.activeContactGreeting.collectAsStateWithLifecycle()
+    val activeHasExplicitGreeting by viewModel.activeHasExplicitGreeting.collectAsStateWithLifecycle()
     val activeAutoProfileMatch by viewModel.activeAutoProfileMatch.collectAsStateWithLifecycle()
     val isAccessGranted by viewModel.isNotificationAccessGranted.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
@@ -203,9 +205,12 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                     replyProfiles = replyProfiles,
                                     selectedProfileValue = activeContactProfileSelection,
                                     autoProfileMatch = activeAutoProfileMatch,
+                                    selectedGreeting = activeContactGreeting,
+                                    hasExplicitGreeting = activeHasExplicitGreeting,
                                     complexAnalysisState = complexAnalysisState,
                                     wizardState = wizardState,
                                     onSelectContactProfile = viewModel::setActiveContactProfileSelection,
+                                    onSelectContactGreeting = viewModel::setActiveContactGreeting,
                                     onOpenProfileWizard = viewModel::openProfileWizard,
                                     onWizardSelectOption = viewModel::wizardSelectOption,
                                     onWizardDraftInputChange = viewModel::updateWizardDraftInput,
@@ -221,6 +226,8 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                                     onCheckAnswerConflicts = viewModel::checkAnswerConflicts,
                                     onClearComplexAnalysis = viewModel::clearComplexAnalysis,
                                     onSelectDualDraftVariant = viewModel::selectDualDraftVariant,
+                                    onApplyTemplateDraft = viewModel::applyTemplateDraft,
+                                    onPolishTemplateDraft = viewModel::polishTemplateDraftWithAi,
                                     onBack = {
                                         viewModel.closeChat()
                                         currentScreen = AppScreen.CHAT_LIST

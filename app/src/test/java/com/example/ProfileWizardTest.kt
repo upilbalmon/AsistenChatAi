@@ -97,7 +97,7 @@ class ProfileWizardTest {
     }
 
     @Test
-    fun wizardCapsQuestionsAtMaximumFiveStepsInOrder() {
+    fun wizardCapsQuestionsAtMaximumSixStepsInOrder() {
         val sevenQuestionsMd = """
             ---
             name: Banyak Pertanyaan
@@ -121,8 +121,8 @@ class ProfileWizardTest {
         val analysis = ReplyProfileMatcher.analyzeQuestions(profile, emptyList())
         val state = ProfileWizardState.openFor(profile, AiWritingAction.GenerateReply, analysis)
 
-        assertEquals(5, state.totalSteps)
-        assertEquals(listOf(1, 2, 3, 4, 5), state.steps.map { it.number })
+        assertEquals(6, state.totalSteps)
+        assertEquals(listOf(1, 2, 3, 4, 5, 6), state.steps.map { it.number })
     }
 
     @Test

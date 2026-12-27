@@ -166,6 +166,11 @@ sealed interface AiWritingAction {
         override val requiresComposerText: Boolean = true
     }
 
+    data object PolishTemplateDraft : AiWritingAction {
+        override val displayLabel: String = "Haluskan dengan AI"
+        override val requiresComposerText: Boolean = true
+    }
+
     data class ChangeTone(val tone: AiTone) : AiWritingAction {
         override val displayLabel: String = "Nada: ${tone.label}"
         override val requiresComposerText: Boolean = true

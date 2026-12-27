@@ -231,4 +231,79 @@ class AsistenChatCoreTest {
         assertTrue(prompt.contains("konfirmasi jadwal"))
         assertTrue(prompt.contains("jam 3 sore"))
     }
+
+    @Test
+    fun aiPrompts_defaultCsKonterServisStyleAndIndonesianOnlyForRegionalMessages() {
+        listOf(AiWritingAction.GenerateReply, AiWritingAction.GenerateFromPoints).forEach { action ->
+            val sys = AiAssistantService.buildSystemPrompt(action)
+            assertTrue(sys.contains("CS konter servis"))
+            assertTrue(sys.contains("ramah dan sopan"))
+            assertTrue(sys.contains("\"Kak\""))
+            assertTrue(sys.contains("2-4 kalimat"))
+            assertTrue(sys.contains("laporan"))
+            assertTrue(sys.contains("bahasa Indonesia saja"))
+            assertTrue(sys.contains("bahasa daerah atau slang"))
+            assertTrue(sys.contains("menu Terjemahkan"))
+        }
+
+        val javaneseMsg = ChatMessageEntity(
+            id = 1L,
+            contactKey = "k",
+            packageName = ChatNotificationFilter.PKG_WHATSAPP,
+            senderName = "Mas Joko",
+            text = "pun dadi dereng mas?",
+            isOutgoing = false,
+            timestamp = 1_000L,
+            dedupeKey = "j1"
+        )
+        val userPrompt = AiAssistantService.buildUserPrompt(
+            action = AiWritingAction.GenerateReply,
+            contactName = "Mas Joko",
+            contextMessages = listOf(javaneseMsg),
+            composerText = ""
+        )
+        assertTrue(userPrompt.contains("pun dadi dereng mas?"))
+        assertTrue(userPrompt.contains("bahasa Indonesia saja"))
+        assertTrue(userPrompt.contains("CS konter servis"))
+    }
+
+    @Test
+    fun aiPrompts_prioritizeActiveProfileAndPreserveLanguageForProofreadAndImprove() {
+        val profile = com.example.model.ReplyProfile(
+            id = "formal-toko",
+            fileName = "formal-toko.md",
+            name = "Formal Toko",
+            triggers = listOf("servis"),
+            styleText = "Gunakan sapaan Pak/Bu dengan bahasa baku.",
+            questions = listOf(com.example.model.ProfileQuestion(1, "Status?", listOf("Selesai"))),
+            rulesText = "- Jangan menjanjikan diskon."
+            ,
+            rawMarkdown = "---\nname: Formal Toko\npemicu: servis\n---\n# Gaya\nGunakan sapaan Pak/Bu.\n# Pertanyaan\n1. Status? | Selesai\n# Aturan\n- Jangan menjanjikan diskon.\n"
+        )
+        val sysWithProfile = AiAssistantService.buildSystemPrompt(
+            action = AiWritingAction.GenerateReply,
+            activeProfile = profile
+        )
+        assertTrue(sysWithProfile.contains("utamakan gaya dari profil aktif"))
+        assertTrue(sysWithProfile.contains("TETAP gunakan sapaan pilihan pengguna"))
+        assertTrue(sysWithProfile.contains("tanpa menyebut label pertanyaan"))
+        assertTrue(sysWithProfile.contains("urutkan sewajarnya"))
+
+        val userWithAnswers = AiAssistantService.buildUserPrompt(
+            action = AiWritingAction.GenerateReply,
+            contactName = "Andi",
+            contextMessages = emptyList(),
+            composerText = "",
+            activeProfile = profile,
+            profileAnswers = mapOf(1 to "Selesai")
+        )
+        assertTrue(userWithAnswers.contains("tanpa menyebut label pertanyaan"))
+        assertTrue(userWithAnswers.contains("urutkan sewajarnya"))
+        assertTrue(userWithAnswers.contains("Jangan menambah fakta"))
+
+        listOf(AiWritingAction.Proofread, AiWritingAction.Improve).forEach { action ->
+            val sys = AiAssistantService.buildSystemPrompt(action)
+            assertTrue("Expected language preservation for $action", sys.contains("mempertahankan bahasa asli penulis"))
+        }
+    }
 }

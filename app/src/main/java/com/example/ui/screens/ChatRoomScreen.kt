@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.OpenInNew
+import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Undo
 import androidx.compose.material3.AlertDialog
@@ -53,6 +54,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -86,6 +88,7 @@ import com.example.service.AiAssistantService
 import com.example.ui.components.AppSourceBadge
 import com.example.ui.components.ConflictResolutionSheet
 import com.example.ui.components.ContactAvatar
+import com.example.ui.components.GreetingPickerModalSheet
 import com.example.ui.components.ProfilePickerModalSheet
 import com.example.ui.components.ProfileQuestionSheet
 import com.example.ui.components.formatBubbleTime
@@ -114,16 +117,19 @@ fun ChatRoomScreen(
     replyProfiles: List<ReplyProfile>,
     selectedProfileValue: String,
     autoProfileMatch: ProfileMatchResult,
+    selectedGreeting: String,
+    hasExplicitGreeting: Boolean,
     complexAnalysisState: ComplexAnalysisUiState,
     wizardState: ProfileWizardState,
     onSelectContactProfile: (String) -> Unit,
+    onSelectContactGreeting: (String) -> Unit,
     onOpenProfileWizard: (ReplyProfile, AiWritingAction, ProfileQuestionAnalysis, Boolean) -> Unit,
     onWizardSelectOption: (String, (ProfileWizardSubmission) -> Unit) -> Unit,
     onWizardDraftInputChange: (String) -> Unit,
     onWizardNext: ((ProfileWizardSubmission) -> Unit) -> Unit,
     onWizardBack: () -> Unit,
     onWizardSkip: ((ProfileWizardSubmission) -> Unit) -> Unit,
-    onWizardGenerateNow: ((ProfileWizardSubmission) -> Unit) -> Unit,
+    onWizardGenerateNow: (Boolean, (ProfileWizardSubmission) -> Unit) -> Unit,
     onWizardCancel: () -> Unit,
     onWizardToggleDualDraft: (Boolean) -> Unit,
     onWizardToggleComplexSection: () -> Unit,
@@ -137,6 +143,8 @@ fun ChatRoomScreen(
     ) -> Unit,
     onClearComplexAnalysis: () -> Unit,
     onSelectDualDraftVariant: (String) -> Unit,
+    onApplyTemplateDraft: (ProfileWizardSubmission) -> Unit,
+    onPolishTemplateDraft: () -> Unit,
     onBack: () -> Unit,
     onComposerTextChange: (String) -> Unit,
     onClearComposer: () -> Unit,
@@ -162,6 +170,7 @@ fun ChatRoomScreen(
 
     var showAiSheet by remember { mutableStateOf(false) }
     var showProfileSelectorSheet by remember { mutableStateOf(false) }
+    var showGreetingSelectorSheet by remember { mutableStateOf(false) }
     var pendingDisambiguationMode by remember { mutableStateOf<String?>(null) }
     var pendingActionAfterProfile by remember { mutableStateOf<AiWritingAction?>(null) }
     var pendingConflictData by remember {
@@ -170,6 +179,13 @@ fun ChatRoomScreen(
     var showMenu by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val listState = rememberLazyListState()
+
+    val suggestedGreeting = remember(thread.senderName) {
+        ReplyProfileRepository.suggestGreetingForContactName(thread.senderName)
+    }
+    val showGreetingSuggestion = suggestedGreeting != null &&
+        !hasExplicitGreeting &&
+        !selectedGreeting.equals(suggestedGreeting, ignoreCase = true)
 
     val enabledProfiles = remember(replyProfiles) {
         replyProfiles.filter { it.isEnabled }
@@ -232,11 +248,38 @@ fun ChatRoomScreen(
             onClearComplexAnalysis()
             pendingActionAfterProfile = action
             onOpenProfileWizard(profile, action, analysis, looksComplex)
-            if (looksComplex) {
+            if (looksComplex && hasAnyApiConfigured) {
                 onAnalyzeComplexity(profile)
             }
         } else {
             runSimpleAi(action, profile)
+        }
+    }
+
+    fun dispatchWizardSubmission(
+        submission: ProfileWizardSubmission,
+        solutions: Map<Int, String> = emptyMap()
+    ) {
+        pendingActionAfterProfile = null
+        val statusQuestion = submission.wizardQuestions.firstOrNull()
+            ?: submission.profile.questions.firstOrNull()
+        val statusAnswer = statusQuestion?.let { submission.profileAnswers[it.number] }.orEmpty()
+        val hasMatchingTemplate = submission.profile.findTemplateLines(statusAnswer) != null
+        val canUseTemplate = !submission.forceAi && hasMatchingTemplate && solutions.isEmpty()
+        if (canUseTemplate) {
+            onApplyTemplateDraft(submission)
+        } else {
+            val complexAnalysis = submission.complexAnalysis ?: complexAnalysisState.analysis
+            onRunAiAction(
+                submission.action,
+                submission.profile,
+                submission.profileAnswers,
+                complexAnalysis,
+                submission.requestAnswers,
+                solutions,
+                submission.wantDualDraft,
+                submission.wizardQuestions
+            )
         }
     }
 
@@ -263,31 +306,11 @@ fun ChatRoomScreen(
                         wizardQuestions = submission.wizardQuestions
                     )
                 } else {
-                    pendingActionAfterProfile = null
-                    onRunAiAction(
-                        submission.action,
-                        submission.profile,
-                        submission.profileAnswers,
-                        complexAnalysis,
-                        submission.requestAnswers,
-                        emptyMap(),
-                        submission.wantDualDraft,
-                        submission.wizardQuestions
-                    )
+                    dispatchWizardSubmission(submission)
                 }
             }
         } else {
-            pendingActionAfterProfile = null
-            onRunAiAction(
-                submission.action,
-                submission.profile,
-                submission.profileAnswers,
-                complexAnalysis,
-                submission.requestAnswers,
-                emptyMap(),
-                submission.wantDualDraft,
-                submission.wizardQuestions
-            )
+            dispatchWizardSubmission(submission)
         }
     }
 
@@ -369,6 +392,18 @@ fun ChatRoomScreen(
         )
     }
 
+    if (showGreetingSelectorSheet) {
+        GreetingPickerModalSheet(
+            currentGreeting = selectedGreeting,
+            suggestedGreeting = suggestedGreeting,
+            onSelectGreeting = { chosen ->
+                showGreetingSelectorSheet = false
+                onSelectContactGreeting(chosen)
+            },
+            onDismiss = { showGreetingSelectorSheet = false }
+        )
+    }
+
     val disambiguationMode = pendingDisambiguationMode
     if (disambiguationMode != null) {
         val candidateProfiles = if (disambiguationMode == "ambiguous" && autoProfileMatch is ProfileMatchResult.Ambiguous) {
@@ -414,7 +449,8 @@ fun ChatRoomScreen(
             onNext = { onWizardNext { sub -> handleWizardSubmission(sub) } },
             onBack = onWizardBack,
             onSkip = { onWizardSkip { sub -> handleWizardSubmission(sub) } },
-            onGenerateNow = { onWizardGenerateNow { sub -> handleWizardSubmission(sub) } },
+            onGenerateNow = { onWizardGenerateNow(false) { sub -> handleWizardSubmission(sub) } },
+            onGenerateWithAi = { onWizardGenerateNow(true) { sub -> handleWizardSubmission(sub) } },
             onCancel = {
                 pendingActionAfterProfile = null
                 onWizardCancel()
@@ -569,39 +605,142 @@ fun ChatRoomScreen(
                     }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                // Compact per-contact profile selector strip
+                // Compact per-contact profile & greeting selector strip
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(min = 48.dp)
-                        .clickable { showProfileSelectorSheet = true }
-                        .padding(horizontal = 14.dp, vertical = 6.dp)
-                        .testTag("room_profile_selector_button"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.Description,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(16.dp)
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .heightIn(min = 48.dp)
+                            .clickable { showProfileSelectorSheet = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("room_profile_selector_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Description,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = profileChipLabel,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.ExpandMore,
+                            contentDescription = stringResource(R.string.profile_picker_title),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+
+                    VerticalDivider(
+                        modifier = Modifier.height(24.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant
                     )
-                    Text(
-                        text = profileChipLabel,
-                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Icon(
-                        imageVector = Icons.Filled.ExpandMore,
-                        contentDescription = stringResource(R.string.profile_picker_title),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
-                    )
+
+                    Row(
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .clickable { showGreetingSelectorSheet = true }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                            .testTag("room_greeting_selector_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Person,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.secondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = stringResource(R.string.greeting_chip_format, selectedGreeting),
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.widthIn(max = 140.dp)
+                        )
+                        Icon(
+                            imageVector = Icons.Filled.ExpandMore,
+                            contentDescription = stringResource(R.string.greeting_picker_title),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
                 }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                // Saran sapaan otomatis jika nama kontak diawali Pak, Bu, Mas, atau Mbak
+                AnimatedVisibility(visible = showGreetingSuggestion) {
+                    val suggested = suggestedGreeting.orEmpty()
+                    Surface(
+                        color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.55f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("room_greeting_suggestion_bar")
+                    ) {
+                        Column {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(start = 14.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Text(
+                                    text = stringResource(R.string.greeting_suggestion_banner, suggested),
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .heightIn(min = 48.dp)
+                                        .clickable { onSelectContactGreeting(suggested) }
+                                        .testTag("room_greeting_suggestion_apply")
+                                ) {
+                                    Box(
+                                        contentAlignment = Alignment.Center,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                                    ) {
+                                        Text(
+                                            text = stringResource(R.string.greeting_suggestion_apply, suggested),
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onSecondary
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = {
+                                        onSelectContactGreeting(ReplyProfileRepository.DEFAULT_GREETING)
+                                    },
+                                    modifier = Modifier.testTag("room_greeting_suggestion_dismiss")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = stringResource(R.string.cd_dismiss_greeting_suggestion),
+                                        tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                        }
+                    }
+                }
             }
         }
 
@@ -676,7 +815,10 @@ fun ChatRoomScreen(
             }
         }
 
-        AnimatedVisibility(visible = composerState.hasAiDraftApplied && !composerState.isGeneratingAi) {
+        AnimatedVisibility(
+            visible = (composerState.hasAiDraftApplied || composerState.isTemplateDraft) &&
+                !composerState.isGeneratingAi
+        ) {
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f)),
@@ -693,27 +835,43 @@ fun ChatRoomScreen(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
+                            imageVector = if (composerState.isTemplateDraft) {
+                                Icons.Filled.Description
+                            } else {
+                                Icons.Filled.AutoAwesome
+                            },
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(14.dp)
                         )
-                        val infoLabel = buildString {
-                            append("Draf AI")
-                            composerState.lastAiLabel?.let { append(" · $it") }
-                            composerState.lastProfileName?.let { append(" · Profil: $it") }
-                            composerState.lastAiProviderLabel?.let { append(" ($it)") }
+                        val infoLabel = if (composerState.isTemplateDraft) {
+                            stringResource(
+                                R.string.room_template_bar_label,
+                                composerState.lastProfileName ?: "-"
+                            )
+                        } else {
+                            buildString {
+                                append("Draf AI")
+                                composerState.lastAiLabel?.let { append(" · $it") }
+                                composerState.lastProfileName?.let { append(" · Profil: $it") }
+                                composerState.lastAiProviderLabel?.let { append(" ($it)") }
+                            }
                         }
                         Text(
                             text = infoLabel,
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer,
                             maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = if (composerState.isTemplateDraft) {
+                                Modifier.testTag("template_draft_banner")
+                            } else {
+                                Modifier
+                            }
                         )
                     }
                     // Switcher dua draf (Lunak / Tegas) untuk kasus sensitif
-                    if (composerState.dualDrafts != null) {
+                    if (composerState.hasAiDraftApplied && composerState.dualDrafts != null) {
                         Row(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                             verticalAlignment = Alignment.CenterVertically
@@ -762,47 +920,19 @@ fun ChatRoomScreen(
                             }
                         }
                     }
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(50),
-                            color = MaterialTheme.colorScheme.surface,
-                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(50))
-                                .clickable(onClick = onRegenerateAi)
-                                .testTag("ai_regenerate_button")
+                    if (composerState.hasAiDraftApplied) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(4.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.Refresh,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(14.dp)
-                                )
-                                Text(
-                                    text = stringResource(R.string.room_ai_bar_regenerate),
-                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
-                                    color = MaterialTheme.colorScheme.onSurface
-                                )
-                            }
-                        }
-
-                        if (composerState.originalTextBeforeAi != null) {
                             Surface(
                                 shape = RoundedCornerShape(50),
                                 color = MaterialTheme.colorScheme.surface,
                                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(50))
-                                    .clickable(onClick = onRestoreOriginalText)
-                                    .testTag("ai_restore_original_button")
+                                    .clickable(onClick = onRegenerateAi)
+                                    .testTag("ai_regenerate_button")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
@@ -810,16 +940,46 @@ fun ChatRoomScreen(
                                     horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
                                     Icon(
-                                        imageVector = Icons.Filled.Undo,
+                                        imageVector = Icons.Filled.Refresh,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        tint = MaterialTheme.colorScheme.primary,
                                         modifier = Modifier.size(14.dp)
                                     )
                                     Text(
-                                        text = stringResource(R.string.room_ai_bar_restore),
+                                        text = stringResource(R.string.room_ai_bar_regenerate),
                                         style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
+                                }
+                            }
+
+                            if (!composerState.isPolishedFromTemplate && composerState.originalTextBeforeAi != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(50),
+                                    color = MaterialTheme.colorScheme.surface,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(50))
+                                        .clickable(onClick = onRestoreOriginalText)
+                                        .testTag("ai_restore_original_button")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Undo,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(14.dp)
+                                        )
+                                        Text(
+                                            text = stringResource(R.string.room_ai_bar_restore),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -952,6 +1112,9 @@ fun ChatRoomScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     // Dedicated AI button
+                    val hasTemplateCapableProfile = remember(enabledProfiles) {
+                        enabledProfiles.any { it.templates.isNotEmpty() }
+                    }
                     Surface(
                         shape = CircleShape,
                         color = MaterialTheme.colorScheme.primaryContainer,
@@ -959,7 +1122,7 @@ fun ChatRoomScreen(
                             .size(48.dp)
                             .clip(CircleShape)
                             .clickable(enabled = !composerState.isGeneratingAi) {
-                                if (hasAnyApiConfigured) {
+                                if (hasAnyApiConfigured || hasTemplateCapableProfile) {
                                     showAiSheet = true
                                 } else {
                                     onOpenSettings()
@@ -1043,6 +1206,85 @@ fun ChatRoomScreen(
                                 },
                                 modifier = Modifier.size(20.dp)
                             )
+                        }
+                    }
+                }
+
+                // Tombol di bawah draf templat: "Haluskan dengan AI" dan "Kembalikan"
+                AnimatedVisibility(
+                    visible = (composerState.isTemplateDraft || composerState.isPolishedFromTemplate) &&
+                        !composerState.isGeneratingAi
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp)
+                            .padding(bottom = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(50))
+                                .heightIn(min = 48.dp)
+                                .clickable(onClick = onPolishTemplateDraft)
+                                .testTag("template_polish_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.room_template_polish),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+
+                        Surface(
+                            shape = RoundedCornerShape(50),
+                            color = MaterialTheme.colorScheme.surface,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(50))
+                                .heightIn(min = 48.dp)
+                                .clickable(onClick = onRestoreOriginalText)
+                                .testTag("template_restore_button")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Undo,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    text = stringResource(R.string.room_template_restore),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Medium),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
                 }
