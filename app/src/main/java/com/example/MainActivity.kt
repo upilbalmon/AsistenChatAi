@@ -41,6 +41,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.service.WhatsAppNotificationListenerService
 import com.example.ui.screens.ChatListScreen
 import com.example.ui.screens.ChatRoomScreen
+import com.example.ui.screens.InsightsScreen
 import com.example.ui.screens.NewChatScreen
 import com.example.ui.screens.SettingsScreen
 import com.example.ui.theme.AsistenChatTheme
@@ -50,7 +51,8 @@ private enum class AppScreen {
     CHAT_LIST,
     CHAT_ROOM,
     NEW_CHAT,
-    SETTINGS
+    SETTINGS,
+    INSIGHTS
 }
 
 class MainActivity : ComponentActivity() {
@@ -96,9 +98,13 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
     val activeAutoProfileMatch by viewModel.activeAutoProfileMatch.collectAsStateWithLifecycle()
     val isAccessGranted by viewModel.isNotificationAccessGranted.collectAsStateWithLifecycle()
     val toastMessage by viewModel.toastMessage.collectAsStateWithLifecycle()
+    val insightLogs by viewModel.insightLogs.collectAsStateWithLifecycle()
+    val insightsSummary by viewModel.insightsSummary.collectAsStateWithLifecycle()
+    val isImportingHistory by viewModel.isImportingHistory.collectAsStateWithLifecycle()
 
     var currentScreen by rememberSaveable { mutableStateOf(AppScreen.CHAT_LIST) }
     var previousScreenBeforeSettings by rememberSaveable { mutableStateOf(AppScreen.CHAT_LIST) }
+    var previousScreenBeforeInsights by rememberSaveable { mutableStateOf(AppScreen.CHAT_LIST) }
 
     val snackbarHostState = remember { SnackbarHostState() }
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -174,6 +180,10 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                             },
                             onRequestNotificationAccess = {
                                 WhatsAppNotificationListenerService.openNotificationAccessSettings(context)
+                            },
+                            onOpenInsights = {
+                                previousScreenBeforeInsights = AppScreen.CHAT_LIST
+                                currentScreen = AppScreen.INSIGHTS
                             }
                         )
 
@@ -314,7 +324,30 @@ private fun AsistenChatApp(viewModel: MainViewModel) {
                             onOpenNotificationAccess = {
                                 WhatsAppNotificationListenerService.openNotificationAccessSettings(context)
                             },
-                            onClearAllChats = viewModel::clearAllChats
+                            onClearAllChats = viewModel::clearAllChats,
+                            onToggleDevLog = viewModel::setDevLogEnabled,
+                            onOpenInsights = {
+                                previousScreenBeforeInsights = AppScreen.SETTINGS
+                                currentScreen = AppScreen.INSIGHTS
+                            }
+                        )
+
+                        AppScreen.INSIGHTS -> InsightsScreen(
+                            devLogEnabled = settings.devLogEnabled,
+                            logs = insightLogs,
+                            summary = insightsSummary,
+                            isImportingHistory = isImportingHistory,
+                            onImportHistory = viewModel::importHistoryIntoInsights,
+                            onBack = {
+                                currentScreen = when (previousScreenBeforeInsights) {
+                                    AppScreen.SETTINGS -> AppScreen.SETTINGS
+                                    else -> AppScreen.CHAT_LIST
+                                }
+                            },
+                            onToggleDevLog = viewModel::setDevLogEnabled,
+                            onBuildCsv = viewModel::buildInsightsCsv,
+                            onClearAllInsights = viewModel::clearAllInsights,
+                            onShowMessage = viewModel::showInfoMessage
                         )
                     }
                 }

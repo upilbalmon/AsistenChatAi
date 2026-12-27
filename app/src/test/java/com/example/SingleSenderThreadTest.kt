@@ -474,7 +474,7 @@ class SingleSenderThreadTest {
 
         // 2. Buka dengan Room v2 + MIGRATION_1_2 dan jalankan perbaikan satu kali
         val migratedDb = Room.databaseBuilder(context, ChatDatabase::class.java, dbName)
-            .addMigrations(ChatDatabase.MIGRATION_1_2)
+            .addMigrations(ChatDatabase.MIGRATION_1_2, ChatDatabase.MIGRATION_2_3, ChatDatabase.MIGRATION_3_4)
             .allowMainThreadQueries()
             .build()
 

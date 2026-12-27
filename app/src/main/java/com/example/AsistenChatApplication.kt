@@ -12,6 +12,7 @@ import com.example.data.AppPreferencesRepository
 import com.example.data.ChatDatabase
 import com.example.data.ChatRepository
 import com.example.data.GitHubProfileSyncClient
+import com.example.data.QuestionInsightRepository
 import com.example.data.ReplyProfileRepository
 import com.example.data.SecureKeyStore
 import com.example.service.AiAssistantService
@@ -36,6 +37,10 @@ class AppContainer(context: Context) {
     val aiApiClient = AiApiClient()
     val aiAssistantService = AiAssistantService(aiApiClient)
     val replyActionStore = ReplyActionStore()
+    val questionInsightRepository = QuestionInsightRepository(
+        dao = database.questionInsightLogDao(),
+        chatMessageDao = database.chatMessageDao()
+    )
     val chatRepository = ChatRepository(
         dao = database.chatMessageDao(),
         aliasDao = database.contactAliasDao(),
@@ -54,6 +59,7 @@ class AppContainer(context: Context) {
         appScope.launch {
             chatRepository.repairSplitConversationsIfNeeded()
             chatRepository.pruneOldMessages()
+            questionInsightRepository.pruneExpiredLogs()
         }
     }
 

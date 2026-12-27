@@ -7,6 +7,8 @@ import com.example.AsistenChatApplication
 import com.example.data.AiApiClient
 import com.example.data.ChatMessageEntity
 import com.example.data.ChatThread
+import com.example.data.QuestionInsightLogEntity
+import com.example.data.QuestionInsightRepository
 import com.example.data.ReplyProfileMatcher
 import com.example.data.ReplyProfileRepository
 import com.example.data.SecureKeyStore
@@ -15,9 +17,11 @@ import com.example.model.AiProvider
 import com.example.model.AiWritingAction
 import com.example.model.AppSettings
 import com.example.model.DeliveryStatus
+import com.example.model.InsightsSummary
 import com.example.model.ProfileMatchResult
 import com.example.model.ProfileQuestion
 import com.example.model.ReplyProfile
+import com.example.model.WizardChoiceRecord
 import com.example.service.ChatNotificationFilter
 import com.example.service.WhatsAppLaunchHelper
 import com.example.service.WhatsAppNotificationListenerService
@@ -77,7 +81,10 @@ data class ComposerState(
     val lastSelectedMultiOptions: Map<Int, List<String>> = emptyMap(),
     val lastTemplateLines: List<String> = emptyList(),
     val lastDraftSnapshot: String? = null,
-    val hasManualDraftEdit: Boolean = false
+    val hasManualDraftEdit: Boolean = false,
+    val lastWizardStatus: String = "",
+    val initialDraftSource: String? = null,
+    val initialDraftSnapshot: String? = null
 )
 
 data class GitHubProfileSyncUiState(
@@ -118,6 +125,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val aiApiClient = container.aiApiClient
     private val aiAssistantService = container.aiAssistantService
     private val replyActionStore = container.replyActionStore
+    private val insightRepo = container.questionInsightRepository
 
     val settings: StateFlow<AppSettings> = prefsRepo.settings
     val replyProfiles: StateFlow<List<ReplyProfile>> = profileRepo.profiles
@@ -125,6 +133,23 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     val contactGreetings: StateFlow<Map<String, String>> = profileRepo.contactGreetings
     val contactSalutations: StateFlow<Map<String, String>> = profileRepo.contactSalutations
     val isKeystoreEncrypted: Boolean get() = prefsRepo.isKeystoreEncrypted
+
+    val insightLogs: StateFlow<List<QuestionInsightLogEntity>> = insightRepo.allLogs.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = emptyList()
+    )
+
+    val insightsSummary: StateFlow<InsightsSummary> = combine(
+        insightLogs,
+        replyProfiles
+    ) { logs, profiles ->
+        QuestionInsightRepository.buildInsightsSummary(logs, profiles)
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.Eagerly,
+        initialValue = InsightsSummary()
+    )
 
     private val _isNotificationAccessGranted = MutableStateFlow(
         WhatsAppNotificationListenerService.isNotificationAccessGranted(application)
@@ -138,7 +163,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     val allThreads: StateFlow<List<ChatThread>> = chatRepo.threads.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = emptyList()
     )
 
@@ -163,7 +188,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         if (key == null) null else threads.firstOrNull { it.contactKey == key }
     }.stateIn(
         scope = viewModelScope,
-        started = SharingStarted.WhileSubscribed(5000),
+        started = SharingStarted.Eagerly,
         initialValue = null
     )
 
@@ -295,6 +320,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val _pendingSalutationConfirm = MutableStateFlow<String?>(null)
     val pendingSalutationConfirm: StateFlow<String?> = _pendingSalutationConfirm.asStateFlow()
 
+    private val _isImportingHistory = MutableStateFlow(false)
+    val isImportingHistory: StateFlow<Boolean> = _isImportingHistory.asStateFlow()
+
     init {
         viewModelScope.launch {
             chatRepo.mergedContactEvents.collect { (oldKey, targetKey) ->
@@ -310,6 +338,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             WhatsAppNotificationListenerService.isNotificationAccessGranted(getApplication())
         viewModelScope.launch {
             chatRepo.pruneOldMessages()
+            insightRepo.pruneExpiredLogs()
         }
     }
 
@@ -363,7 +392,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             selectedDraftVariant = variant,
             aiError = null,
             lastDraftSnapshot = nextText,
-            hasManualDraftEdit = false
+            hasManualDraftEdit = false,
+            initialDraftSnapshot = nextText
         )
     }
 
@@ -382,7 +412,9 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 selectedDraftVariant = null,
                 aiError = null,
                 lastDraftSnapshot = current.templateDraftText,
-                hasManualDraftEdit = false
+                hasManualDraftEdit = false,
+                initialDraftSource = QuestionInsightRepository.DRAFT_SOURCE_TEMPLATE,
+                initialDraftSnapshot = current.templateDraftText
             )
             return
         }
@@ -405,7 +437,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 lastSelectedMultiOptions = emptyMap(),
                 lastTemplateLines = emptyList(),
                 lastDraftSnapshot = null,
-                hasManualDraftEdit = original.orEmpty().isNotEmpty()
+                hasManualDraftEdit = original.orEmpty().isNotEmpty(),
+                lastWizardStatus = "",
+                initialDraftSource = null,
+                initialDraftSnapshot = null
             )
             return
         }
@@ -426,7 +461,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastSelectedMultiOptions = emptyMap(),
             lastTemplateLines = emptyList(),
             lastDraftSnapshot = null,
-            hasManualDraftEdit = original.isNotEmpty()
+            hasManualDraftEdit = original.isNotEmpty(),
+            lastWizardStatus = "",
+            initialDraftSource = null,
+            initialDraftSnapshot = null
         )
     }
 
@@ -524,7 +562,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             lastSelectedMultiOptions = submission.selectedMultiOptions,
             lastTemplateLines = templateLines,
             lastDraftSnapshot = rendered,
-            hasManualDraftEdit = false
+            hasManualDraftEdit = false,
+            lastWizardStatus = statusAnswer,
+            initialDraftSource = QuestionInsightRepository.DRAFT_SOURCE_TEMPLATE,
+            initialDraftSnapshot = rendered
         )
     }
 
@@ -854,6 +895,17 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 } else {
                     action.displayLabel
                 }
+                val firstQ = wizardQuestions.firstOrNull() ?: activeProfile?.questions?.firstOrNull()
+                val resolvedWizardStatus = if (isPolishAction) {
+                    currentComposer.lastWizardStatus
+                } else {
+                    firstQ?.let { profileAnswers[it.number] }.orEmpty()
+                }
+                val resolvedSource = if (isPolishAction) {
+                    QuestionInsightRepository.DRAFT_SOURCE_TEMPLATE_POLISHED
+                } else {
+                    "AI · ${action.displayLabel}"
+                }
                 _composerState.value = _composerState.value.copy(
                     text = outcome.text,
                     isGeneratingAi = false,
@@ -884,7 +936,10 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                     lastTemplateLines = if (isPolishAction) currentComposer.lastTemplateLines else emptyList(),
                     lastSelectedMultiOptions = if (isPolishAction) currentComposer.lastSelectedMultiOptions else emptyMap(),
                     lastDraftSnapshot = outcome.text,
-                    hasManualDraftEdit = false
+                    hasManualDraftEdit = false,
+                    lastWizardStatus = resolvedWizardStatus,
+                    initialDraftSource = resolvedSource,
+                    initialDraftSnapshot = outcome.text
                 )
             }.onFailure { error ->
                 val msg = error.message ?: "Gagal menghubungi AI."
@@ -899,10 +954,13 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun sendCurrentMessage() {
         val thread = activeThread.value ?: return
-        val textToSend = _composerState.value.text.trim()
-        if (textToSend.isEmpty() || _composerState.value.isSending) return
+        val composerSnapshot = _composerState.value
+        val textToSend = composerSnapshot.text.trim()
+        if (textToSend.isEmpty() || composerSnapshot.isSending) return
+        val messagesSnapshot = activeMessages.value
+        val shouldLogInsight = settings.value.devLogEnabled
 
-        _composerState.value = _composerState.value.copy(isSending = true, aiError = null)
+        _composerState.value = composerSnapshot.copy(isSending = true, aiError = null)
 
         val context = getApplication<Application>()
         val storedAction = replyActionStore.get(thread.contactKey)
@@ -914,7 +972,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
         val status = if (sent) DeliveryStatus.SENT else DeliveryStatus.FAILED
         viewModelScope.launch {
-            chatRepo.recordOutgoingMessage(
+            val rowId = chatRepo.recordOutgoingMessage(
                 packageName = thread.packageName,
                 senderName = thread.senderName,
                 text = textToSend,
@@ -922,6 +980,15 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
                 contactKeyOverride = thread.contactKey
             )
             chatRepo.markContactRead(thread.contactKey)
+
+            if (shouldLogInsight && (sent || rowId > 0L)) {
+                logSentReplyInsight(
+                    thread = thread,
+                    composerSnapshot = composerSnapshot,
+                    messagesSnapshot = messagesSnapshot,
+                    finalText = textToSend
+                )
+            }
         }
 
         if (sent) {
@@ -1126,7 +1193,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             dualDrafts = null,
             selectedDraftVariant = null,
             lastDraftSnapshot = rendered,
-            hasManualDraftEdit = false
+            hasManualDraftEdit = false,
+            initialDraftSnapshot = if (!current.isPolishedFromTemplate) rendered else current.initialDraftSnapshot
         )
     }
 
@@ -1230,6 +1298,149 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setWaBusinessEnabled(enabled: Boolean) {
         prefsRepo.setWaBusinessEnabled(enabled)
+    }
+
+    fun setDevLogEnabled(enabled: Boolean) {
+        prefsRepo.setDevLogEnabled(enabled)
+    }
+
+    fun clearAllInsights() {
+        viewModelScope.launch {
+            insightRepo.deleteAll()
+        }
+        _toastMessage.value = "Seluruh catatan pengembangan dihapus."
+    }
+
+    fun buildInsightsCsv(): String {
+        return QuestionInsightRepository.exportCsv(insightLogs.value)
+    }
+
+    fun importHistoryIntoInsights() {
+        if (_isImportingHistory.value) return
+        _isImportingHistory.value = true
+        viewModelScope.launch {
+            try {
+                val result = insightRepo.importFromChatHistory()
+                _toastMessage.value = when {
+                    result.totalTurns == 0 ->
+                        "Belum ada riwayat pesan di database untuk diimpor."
+                    result.importedCount > 0 && result.updatedReplyCount > 0 ->
+                        "${result.importedCount} riwayat diimpor, ${result.updatedReplyCount} balasan diperbarui."
+                    result.importedCount > 0 ->
+                        "${result.importedCount} riwayat chat diimpor ke Wawasan."
+                    result.updatedReplyCount > 0 ->
+                        "${result.updatedReplyCount} balasan riwayat diperbarui."
+                    else ->
+                        "Semua riwayat (${result.skippedDuplicates}) sudah pernah diimpor."
+                }
+            } finally {
+                _isImportingHistory.value = false
+            }
+        }
+    }
+
+    private suspend fun logSentReplyInsight(
+        thread: ChatThread,
+        composerSnapshot: ComposerState,
+        messagesSnapshot: List<ChatMessageEntity>,
+        finalText: String
+    ) {
+        val rawQuestion = extractLatestIncomingQuestion(messagesSnapshot)
+        val profilesList = replyProfiles.value
+        val contactSelection = profileRepo.getContactProfileSelection(thread.contactKey)
+
+        val resolvedProfile: ReplyProfile? = composerSnapshot.lastProfileId
+            ?.let { pid -> profilesList.firstOrNull { it.id == pid } }
+            ?: when (contactSelection) {
+                ReplyProfileRepository.PROFILE_NONE -> null
+                ReplyProfileRepository.PROFILE_AUTO ->
+                    (ReplyProfileMatcher.matchAutomatically(profilesList, messagesSnapshot)
+                        as? ProfileMatchResult.SingleMatch)?.profile
+                else -> profilesList.firstOrNull { it.id == contactSelection }
+            }
+
+        val profileId = resolvedProfile?.id ?: composerSnapshot.lastProfileId.orEmpty()
+        val profileName = composerSnapshot.lastProfileName?.takeIf { it.isNotBlank() }
+            ?: resolvedProfile?.name
+            ?: QuestionInsightRepository.DEFAULT_PROFILE_LABEL
+
+        val wizardChoices = buildWizardChoiceRecords(composerSnapshot, resolvedProfile)
+        val statusName = composerSnapshot.lastWizardStatus.ifBlank {
+            wizardChoices.firstOrNull()?.answerText.orEmpty()
+        }
+        val initialDraft = composerSnapshot.initialDraftSnapshot
+            ?: composerSnapshot.templateDraftText
+            ?: ""
+        val draftSource = composerSnapshot.initialDraftSource
+            ?: QuestionInsightRepository.DRAFT_SOURCE_MANUAL
+
+        insightRepo.recordSentReply(
+            rawQuestionText = rawQuestion,
+            contactName = thread.senderName,
+            profileId = profileId,
+            profileName = profileName,
+            statusName = statusName,
+            wizardChoices = wizardChoices,
+            draftSource = draftSource,
+            rawInitialDraft = initialDraft,
+            rawFinalText = finalText,
+            wasEdited = composerSnapshot.hasManualDraftEdit
+        )
+    }
+
+    private fun extractLatestIncomingQuestion(messages: List<ChatMessageEntity>): String {
+        if (messages.isEmpty()) return ""
+        val trailingIncoming = mutableListOf<String>()
+        for (i in messages.indices.reversed()) {
+            val msg = messages[i]
+            if (msg.isOutgoing) break
+            val clean = msg.text.trim()
+            if (clean.isNotEmpty()) {
+                trailingIncoming.add(clean)
+                if (trailingIncoming.size >= 3) break
+            }
+        }
+        if (trailingIncoming.isNotEmpty()) {
+            return trailingIncoming.reversed().joinToString(" / ")
+        }
+        return messages.lastOrNull { !it.isOutgoing }?.text?.trim().orEmpty()
+    }
+
+    private fun buildWizardChoiceRecords(
+        composer: ComposerState,
+        profile: ReplyProfile?
+    ): List<WizardChoiceRecord> {
+        if (composer.lastProfileAnswers.isEmpty() && composer.lastSelectedMultiOptions.isEmpty()) {
+            return emptyList()
+        }
+        val questionPool = composer.lastWizardQuestions.ifEmpty {
+            profile?.questions.orEmpty()
+        }
+        val allSteps = (composer.lastProfileAnswers.keys + composer.lastSelectedMultiOptions.keys)
+            .distinct()
+            .sorted()
+
+        return allSteps.mapNotNull { step ->
+            val question = questionPool.firstOrNull { it.number == step }
+            val multiOpts = composer.lastSelectedMultiOptions[step].orEmpty()
+            val rawAns = composer.lastProfileAnswers[step]?.trim().orEmpty()
+            if (rawAns.isEmpty() && multiOpts.isEmpty()) return@mapNotNull null
+
+            val resolvedOptions = if (multiOpts.isNotEmpty()) {
+                multiOpts
+            } else {
+                val matched = question?.options?.firstOrNull { opt ->
+                    opt.trim().equals(rawAns, ignoreCase = true)
+                }
+                if (matched != null) listOf(matched) else emptyList()
+            }
+            WizardChoiceRecord(
+                stepNumber = step,
+                questionText = question?.displayText ?: "Langkah $step",
+                answerText = rawAns.ifEmpty { resolvedOptions.joinToString(", ") },
+                selectedOptions = resolvedOptions
+            )
+        }
     }
 
     fun toggleFavoriteModel(provider: AiProvider, modelId: String): Boolean {

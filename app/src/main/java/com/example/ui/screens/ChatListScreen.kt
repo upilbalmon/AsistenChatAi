@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Search
@@ -78,6 +79,7 @@ fun ChatListScreen(
     onDeleteChat: (String) -> Unit,
     onOpenSettings: () -> Unit,
     onRequestNotificationAccess: () -> Unit,
+    onOpenInsights: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var pendingDeleteThread by remember { mutableStateOf<ChatThread?>(null) }
@@ -139,15 +141,27 @@ fun ChatListScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
-            IconButton(
-                onClick = onOpenSettings,
-                modifier = Modifier.testTag("open_settings_button")
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Settings,
-                    contentDescription = stringResource(R.string.cd_open_settings),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant
-                )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                IconButton(
+                    onClick = onOpenInsights,
+                    modifier = Modifier.testTag("open_insights_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Insights,
+                        contentDescription = stringResource(R.string.insights_cd_open),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier.testTag("open_settings_button")
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Settings,
+                        contentDescription = stringResource(R.string.cd_open_settings),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 

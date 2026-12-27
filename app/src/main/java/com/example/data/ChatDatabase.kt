@@ -69,6 +69,9 @@ interface ChatMessageDao {
     @Query("SELECT * FROM chat_messages ORDER BY timestamp ASC, id ASC")
     fun getAllMessages(): Flow<List<ChatMessageEntity>>
 
+    @Query("SELECT * FROM chat_messages ORDER BY contactKey ASC, timestamp ASC, id ASC")
+    suspend fun getAllMessagesOnce(): List<ChatMessageEntity>
+
     @Query(
         """
         SELECT * FROM chat_messages
@@ -189,14 +192,75 @@ interface ContactAliasDao {
     suspend fun deleteAll()
 }
 
+@Entity(
+    tableName = "question_insights_log",
+    indices = [
+        Index(value = ["timestamp"]),
+        Index(value = ["category"]),
+        Index(value = ["importDedupeKey"], unique = true)
+    ]
+)
+data class QuestionInsightLogEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val timestamp: Long,
+    val dateText: String,
+    val questionText: String,
+    val category: String,
+    val profileId: String = "",
+    val profileName: String = "",
+    val statusName: String = "",
+    val wizardChoicesSummary: String = "",
+    val wizardChoicesJson: String = "",
+    val draftSource: String = "",
+    val initialDraft: String = "",
+    val finalText: String = "",
+    val wasEdited: Boolean = false,
+    val importDedupeKey: String? = null
+)
+
+@Dao
+interface QuestionInsightLogDao {
+    @Query("SELECT * FROM question_insights_log ORDER BY timestamp DESC, id DESC")
+    fun getAllLogs(): Flow<List<QuestionInsightLogEntity>>
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(log: QuestionInsightLogEntity): Long
+
+    @Insert(onConflict = OnConflictStrategy.IGNORE)
+    suspend fun insertIgnore(log: QuestionInsightLogEntity): Long
+
+    @Query("SELECT * FROM question_insights_log WHERE importDedupeKey = :key LIMIT 1")
+    suspend fun findByImportDedupeKey(key: String): QuestionInsightLogEntity?
+
+    @Query(
+        """
+        UPDATE question_insights_log
+        SET finalText = :finalText, timestamp = :timestamp, dateText = :dateText
+        WHERE id = :id
+        """
+    )
+    suspend fun updateImportedReply(id: Long, finalText: String, timestamp: Long, dateText: String)
+
+    @Query("DELETE FROM question_insights_log WHERE timestamp < :cutoffMs")
+    suspend fun deleteOlderThan(cutoffMs: Long): Int
+
+    @Query("DELETE FROM question_insights_log")
+    suspend fun deleteAll()
+}
+
 @Database(
-    entities = [ChatMessageEntity::class, ContactAliasEntity::class],
-    version = 2,
+    entities = [
+        ChatMessageEntity::class,
+        ContactAliasEntity::class,
+        QuestionInsightLogEntity::class
+    ],
+    version = 4,
     exportSchema = false
 )
 abstract class ChatDatabase : RoomDatabase() {
     abstract fun chatMessageDao(): ChatMessageDao
     abstract fun contactAliasDao(): ContactAliasDao
+    abstract fun questionInsightLogDao(): QuestionInsightLogDao
 
     companion object {
         @Volatile
@@ -225,6 +289,48 @@ abstract class ChatDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `question_insights_log` (
+                        `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `timestamp` INTEGER NOT NULL,
+                        `dateText` TEXT NOT NULL,
+                        `questionText` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `profileId` TEXT NOT NULL,
+                        `profileName` TEXT NOT NULL,
+                        `statusName` TEXT NOT NULL,
+                        `wizardChoicesSummary` TEXT NOT NULL,
+                        `wizardChoicesJson` TEXT NOT NULL,
+                        `draftSource` TEXT NOT NULL,
+                        `initialDraft` TEXT NOT NULL,
+                        `finalText` TEXT NOT NULL,
+                        `wasEdited` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_question_insights_log_timestamp` ON `question_insights_log` (`timestamp`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_question_insights_log_category` ON `question_insights_log` (`category`)"
+                )
+            }
+        }
+
+        val MIGRATION_3_4: Migration = object : Migration(3, 4) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `question_insights_log` ADD COLUMN `importDedupeKey` TEXT"
+                )
+                db.execSQL(
+                    "CREATE UNIQUE INDEX IF NOT EXISTS `index_question_insights_log_importDedupeKey` ON `question_insights_log` (`importDedupeKey`)"
+                )
+            }
+        }
+
         fun getInstance(context: Context): ChatDatabase {
             return instance ?: synchronized(this) {
                 instance ?: Room.databaseBuilder(
@@ -232,7 +338,7 @@ abstract class ChatDatabase : RoomDatabase() {
                     ChatDatabase::class.java,
                     "asisten_chat.db"
                 )
-                    .addMigrations(MIGRATION_1_2)
+                    .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4)
                     .build()
                     .also { instance = it }
             }

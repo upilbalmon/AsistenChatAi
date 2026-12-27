@@ -53,7 +53,8 @@ class AppPreferencesRepository(
             backupModel = effectiveBackupModel,
             waPersonalEnabled = prefs.getBoolean(KEY_WA_PERSONAL, true),
             waBusinessEnabled = prefs.getBoolean(KEY_WA_BUSINESS, true),
-            favoriteModels = savedFavorites
+            favoriteModels = savedFavorites,
+            devLogEnabled = prefs.getBoolean(KEY_DEV_LOG_ENABLED, false)
         )
     }
 
@@ -118,6 +119,11 @@ class AppPreferencesRepository(
         _settings.value = _settings.value.copy(waBusinessEnabled = enabled)
     }
 
+    fun setDevLogEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean(KEY_DEV_LOG_ENABLED, enabled).apply()
+        _settings.value = _settings.value.copy(devLogEnabled = enabled)
+    }
+
     /**
      * Menambah atau menghapus status favorit model secara lokal & persisten.
      * Tidak mengubah API key utama/cadangan atau model terpilih.
@@ -158,6 +164,7 @@ class AppPreferencesRepository(
         private const val KEY_WA_PERSONAL = "wa_personal_enabled"
         private const val KEY_WA_BUSINESS = "wa_business_enabled"
         private const val KEY_FAVORITE_MODELS = "favorite_models"
+        private const val KEY_DEV_LOG_ENABLED = "dev_log_enabled"
 
         private fun readBuildConfigGeminiKey(): String = runCatching {
             val field = BuildConfig::class.java.getDeclaredField("GEMINI_API_KEY")

@@ -33,6 +33,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Forum
+import androidx.compose.material.icons.filled.Insights
 import androidx.compose.material.icons.filled.Key
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.NotificationsActive
@@ -131,6 +132,8 @@ fun SettingsScreen(
     onShowMessage: (String) -> Unit,
     onOpenNotificationAccess: () -> Unit,
     onClearAllChats: () -> Unit,
+    onToggleDevLog: (Boolean) -> Unit = {},
+    onOpenInsights: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onBack)
@@ -368,6 +371,33 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))
+
+                    SourceToggleRow(
+                        title = stringResource(R.string.settings_dev_log_title),
+                        subtitle = stringResource(R.string.settings_dev_log_desc),
+                        checked = settings.devLogEnabled,
+                        onCheckedChange = onToggleDevLog,
+                        testTag = "toggle_dev_log"
+                    )
+
+                    OutlinedButton(
+                        onClick = onOpenInsights,
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_open_insights_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Insights,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Spacer(Modifier.width(8.dp))
+                        Text(text = stringResource(R.string.settings_open_insights))
                     }
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f))

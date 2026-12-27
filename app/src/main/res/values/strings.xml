@@ -218,4 +218,34 @@
     <string name="salutation_rebuild_confirm_title">Susun ulang draf?</string>
     <string name="salutation_rebuild_confirm_desc">Draf sudah Anda edit manual. Susun ulang dengan salam \"%1$s\"? Perubahan manual pada draf akan diganti.</string>
     <string name="salutation_rebuild_confirm_action">Susun ulang</string>
+
+    <!-- Catatan Pengembangan & Halaman Wawasan -->
+    <string name="settings_dev_log_title">Kumpulkan data pengembangan</string>
+    <string name="settings_dev_log_desc">Simpan catatan pertanyaan &amp; pemakaian draf secara lokal di HP (otomatis hapus 90 hari, tidak pernah diunggah). Nomor HP, nama kontak, kode SRV, dan IMEI disamarkan.</string>
+    <string name="settings_open_insights">Buka Halaman Wawasan</string>
+    <string name="insights_title">Wawasan</string>
+    <string name="insights_subtitle">Data lokal 90 hari · Tidak diunggah otomatis</string>
+    <string name="insights_cd_open">Buka halaman Wawasan</string>
+    <string name="insights_export_csv">Ekspor CSV</string>
+    <string name="insights_import_history">Impor riwayat</string>
+    <string name="insights_importing_history">Mengimpor…</string>
+    <string name="insights_clear_all">Hapus semua</string>
+    <string name="insights_clear_confirm_title">Hapus Semua Data Wawasan?</string>
+    <string name="insights_clear_confirm_desc">Seluruh catatan pertanyaan untuk bahan pengembangan di perangkat ini akan dihapus permanen.</string>
+    <string name="insights_tab_top_questions">Pertanyaan Terbanyak</string>
+    <string name="insights_tab_uncategorized">Tak Terkategori</string>
+    <string name="insights_tab_edited_drafts">Sering Diedit</string>
+    <string name="insights_tab_unused_options">Pilihan Tak Dipakai</string>
+    <string name="insights_toggle_on_note">Pencatatan aktif · data sensitif disamarkan otomatis</string>
+    <string name="insights_toggle_off_note">Pencatatan nonaktif · nyalakan untuk mencatat balasan baru</string>
+    <string name="insights_stat_total">Total Tercatat</string>
+    <string name="insights_stat_uncategorized">Tak Terkategori</string>
+    <string name="insights_stat_edited">Draf Diedit</string>
+    <string name="insights_empty_logs">Belum ada catatan pertanyaan. Aktifkan \"Kumpulkan data pengembangan\" lalu kirim balasan untuk melihat ringkasan.</string>
+    <string name="insights_empty_uncategorized">Semua pertanyaan yang tercatat sudah masuk kategori kata kunci.</string>
+    <string name="insights_empty_edited">Belum ada draf templat atau AI yang perlu diedit sebelum dikirim.</string>
+    <string name="insights_empty_unused">Semua pilihan wizard di profil aktif sudah pernah dipakai.</string>
+    <string name="insights_export_empty">Belum ada catatan untuk diekspor.</string>
+    <string name="insights_export_success">CSV berhasil disimpan (%1$d catatan).</string>
+    <string name="insights_export_failed">Gagal mengekspor file CSV.</string>
 </resources>

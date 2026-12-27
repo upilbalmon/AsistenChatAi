@@ -73,7 +73,8 @@ data class AppSettings(
     val backupModel: String = "",
     val waPersonalEnabled: Boolean = true,
     val waBusinessEnabled: Boolean = true,
-    val favoriteModels: Set<String> = emptySet()
+    val favoriteModels: Set<String> = emptySet(),
+    val devLogEnabled: Boolean = false
 ) {
     val isConfigured: Boolean
         get() = apiKey.isNotBlank() &&
